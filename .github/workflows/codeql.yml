@@ -33,6 +33,14 @@ jobs:
           if [ -z "$XC" ]; then echo "::error::Xcode 26 not found on runner"; exit 1; fi
           sudo xcode-select -s "$XC"
 
+      # Generate the project before CodeQL starts tracing the build:
+      # Homebrew refuses to install inside the traced (Rosetta) environment.
+      - name: Generate Xcode project
+        if: matrix.language == 'swift'
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
       - name: Initialise CodeQL
         uses: github/codeql-action/init@v3
         with:
@@ -42,8 +50,6 @@ jobs:
       - name: Build for analysis
         if: matrix.language == 'swift'
         run: |
-          brew install xcodegen
-          xcodegen generate
           xcodebuild build \
             -project DocketPad.xcodeproj \
             -scheme DocketPad \
