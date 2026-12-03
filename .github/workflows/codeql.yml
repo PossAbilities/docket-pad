@@ -24,7 +24,7 @@ jobs:
       matrix:
         language: [swift, actions]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Use Xcode 26
         if: matrix.language == 'swift'
