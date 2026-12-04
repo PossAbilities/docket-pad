@@ -237,3 +237,53 @@ final class MeetingStoreTests: XCTestCase {
         XCTAssertFalse(store.drawing(for: first.id).strokes.isEmpty)
     }
 }
+
+final class HandwritingTidierTests: XCTestCase {
+    /// A pretend line of writing: little strokes whose bottoms run along a slope.
+    private func slopedLine(startX: CGFloat = 80, baseline: CGFloat, slope: CGFloat, count: Int = 8) -> [PKStroke] {
+        (0..<count).map { i in
+            let x = startX + CGFloat(i) * 22
+            let bottom = baseline + slope * (x - startX)
+            let points = [CGPoint(x: x, y: bottom - 16), CGPoint(x: x + 6, y: bottom - 4), CGPoint(x: x + 12, y: bottom)]
+            let controlPoints = points.enumerated().map {
+                PKStrokePoint(location: $1, timeOffset: Double($0) * 0.01, size: CGSize(width: 2, height: 2), opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
+            }
+            return PKStroke(ink: PKInk(.pen, color: .black), path: PKStrokePath(controlPoints: controlPoints, creationDate: Date()))
+        }
+    }
+
+    private func bottoms(_ strokes: [PKStroke]) -> [CGPoint] {
+        strokes.map { stroke in
+            stroke.path.interpolatedPoints(by: .distance(3)).map { $0.location.applying(stroke.transform) }.max { $0.y < $1.y }!
+        }
+    }
+
+    func testSlopingLineIsLevelledAndSatOnTheRule() {
+        let rule = PaperRenderer.firstRule + PaperRenderer.ruleSpacing * 3
+        let line = slopedLine(baseline: rule - 9, slope: 0.12)
+        let tidied = HandwritingTidier.tidy(line, from: 0, layout: .lined)
+        let after = bottoms(tidied)
+        XCTAssertLessThan(abs(HandwritingTidier.slopeAngle(after)), 0.02, "Line should be level")
+        let median = after.map(\.y).sorted()[after.count / 2]
+        XCTAssertEqual(median, rule - 2, accuracy: 3, "Line should sit on the rule")
+    }
+
+    func testOlderStrokesAreNotMoved() {
+        let old = slopedLine(baseline: 200, slope: 0.15)
+        let new = slopedLine(baseline: 300, slope: 0.15)
+        let tidied = HandwritingTidier.tidy(old + new, from: old.count, layout: .lined)
+        for i in old.indices {
+            XCTAssertEqual(tidied[i].transform, old[i].transform)
+        }
+        XCTAssertNotEqual(tidied[old.count].transform, new[0].transform)
+    }
+
+    func testDrawingsAndHighlighterAreLeftAlone() {
+        let highlighter = slopedLine(baseline: 200, slope: 0.15).map {
+            PKStroke(ink: PKInk(.marker, color: .yellow), path: $0.path)
+        }
+        XCTAssertEqual(HandwritingTidier.tidy(highlighter, from: 0, layout: .lined).map(\.transform), highlighter.map(\.transform))
+        let tooFew = slopedLine(baseline: 200, slope: 0.15, count: 2)
+        XCTAssertEqual(HandwritingTidier.tidy(tooFew, from: 0, layout: .lined).map(\.transform), tooFew.map(\.transform))
+    }
+}

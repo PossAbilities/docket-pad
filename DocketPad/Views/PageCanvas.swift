@@ -19,6 +19,8 @@ struct PageCanvas: UIViewRepresentable {
     var startAtBottom = false
     var onPullNext: () -> Void = {}
     var onPullPrevious: () -> Void = {}
+    /// Level each new line of writing and sit it on the rule after a pause.
+    var tidyWriting = false
     let onChange: (PKDrawing) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -30,6 +32,7 @@ struct PageCanvas: UIViewRepresentable {
         canvas.layout = layout
         canvas.sheetNumber = sheetNumber
         canvas.drawing = initialDrawing
+        context.coordinator.tidiedCount = initialDrawing.strokes.count
         canvas.delegate = context.coordinator
         canvas.backgroundColor = .clear
         canvas.isOpaque = false
@@ -89,9 +92,67 @@ struct PageCanvas: UIViewRepresentable {
             onPullNext = canvas.onPullNext
             onPullPrevious = canvas.onPullPrevious
             isFirstPage = canvas.isFirstPage
+            layout = canvas.layout
+            if canvas.tidyWriting != tidyWriting {
+                tidyWriting = canvas.tidyWriting
+                tidyWork?.cancel()
+            }
         }
 
+        // MARK: Tidy writing
+
+        var tidyWriting = false
+        var layout: PageLayout = .lined
+        /// Strokes before this index have already been tidied (or were there when the page opened).
+        var tidiedCount = 0
+        private var usingTool = false
+        private var applyingTidy = false
+        private var tidyWork: DispatchWorkItem?
+        /// Pause after the last stroke before a line is tidied.
+        static let tidyDelay: TimeInterval = 1.4
+
         func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
+            onChange(canvasView.drawing)
+            guard !applyingTidy else { return }
+            let count = canvasView.drawing.strokes.count
+            if !tidyWriting || count < tidiedCount {
+                // Erasing or tidy off: don't go back and move older writing later.
+                tidiedCount = tidyWriting ? min(tidiedCount, count) : count
+                if !tidyWriting { return }
+            }
+            scheduleTidy(canvasView)
+        }
+
+        func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
+            usingTool = true
+            tidyWork?.cancel()
+        }
+
+        func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
+            usingTool = false
+            if tidyWriting { scheduleTidy(canvasView) }
+        }
+
+        private func scheduleTidy(_ canvasView: PKCanvasView) {
+            tidyWork?.cancel()
+            let work = DispatchWorkItem { [weak self, weak canvasView] in
+                guard let self, let canvasView else { return }
+                MainActor.assumeIsolated { self.tidy(canvasView) }
+            }
+            tidyWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.tidyDelay, execute: work)
+        }
+
+        private func tidy(_ canvasView: PKCanvasView) {
+            guard tidyWriting, !usingTool else { return }
+            let strokes = canvasView.drawing.strokes
+            guard tidiedCount < strokes.count else { return }
+            let tidied = HandwritingTidier.tidy(strokes, from: tidiedCount, layout: layout)
+            tidiedCount = strokes.count
+            guard tidied.indices.contains(where: { tidied[$0].transform != strokes[$0].transform }) else { return }
+            applyingTidy = true
+            canvasView.drawing = PKDrawing(strokes: tidied)
+            applyingTidy = false
             onChange(canvasView.drawing)
         }
 

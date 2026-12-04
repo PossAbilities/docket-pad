@@ -5,6 +5,7 @@ struct PageEditorView: View {
     @EnvironmentObject private var library: LibraryStore
     @AppStorage("pencilOnly") private var pencilOnly = true
     @AppStorage("lastCanvasWidth") private var canvasWidth: Double = 834
+    @AppStorage("tidyWriting") private var tidyWriting = false
 
     let notebookID: UUID
     @State var pageID: UUID
@@ -33,7 +34,8 @@ struct PageEditorView: View {
                     isFirstPage: index == 0,
                     startAtBottom: openAtBottom,
                     onPullNext: { goForward(from: index, in: book) },
-                    onPullPrevious: { goBack(from: index, in: book) }
+                    onPullPrevious: { goBack(from: index, in: book) },
+                    tidyWriting: tidyWriting
                 ) { drawing in
                     library.saveDrawing(drawing, pageID: page.id, notebookID: notebookID)
                 }
@@ -53,6 +55,15 @@ struct PageEditorView: View {
             .navigationTitle("\(book.title) · page \(index + 1)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Toggle(isOn: $tidyWriting) {
+                        Label("Tidy", systemImage: "line.3.horizontal.decrease")
+                    }
+                    .toggleStyle(.button)
+                    .tint(Brand.navy)
+                    .labelStyle(.titleAndIcon)
+                    .accessibilityHint("Levels each line you write and sits it on the rule when you pause")
+                }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
                         goBack(from: index, in: book)
