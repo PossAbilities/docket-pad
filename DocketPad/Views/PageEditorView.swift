@@ -4,10 +4,15 @@ import SwiftUI
 struct PageEditorView: View {
     @EnvironmentObject private var library: LibraryStore
     @AppStorage("pencilOnly") private var pencilOnly = true
+    @AppStorage("lastCanvasWidth") private var canvasWidth: Double = 834
 
     let notebookID: UUID
     @State var pageID: UUID
     @State private var showingReader = false
+    @State private var showingPhoto = false
+    /// Bumped when ink is added from outside the canvas, so the canvas reloads it.
+    @State private var canvasVersion = 0
+    @State private var notice: String?
 
     var body: some View {
         if let book = library.notebook(notebookID),
@@ -21,8 +26,15 @@ struct PageEditorView: View {
             ) { drawing in
                 library.saveDrawing(drawing, pageID: page.id, notebookID: notebookID)
             }
-            .id(page.id)
+            .id("\(page.id.uuidString)-\(canvasVersion)")
             .ignoresSafeArea(edges: .bottom)
+            .background {
+                GeometryReader { proxy in
+                    Color.clear
+                        .onAppear { if proxy.size.width > 0 { canvasWidth = Double(proxy.size.width) } }
+                        .onChange(of: proxy.size.width) { _, width in if width > 0 { canvasWidth = Double(width) } }
+                }
+            }
             .background(Brand.desk)
             .navigationTitle("\(book.title) · page \(index + 1)")
             .navigationBarTitleDisplayMode(.inline)
@@ -70,6 +82,12 @@ struct PageEditorView: View {
                     }
 
                     Button {
+                        showingPhoto = true
+                    } label: {
+                        Label("Add from photo", systemImage: "camera.viewfinder")
+                    }
+
+                    Button {
                         showingReader = true
                     } label: {
                         Label("Find tasks", systemImage: "text.viewfinder")
@@ -79,9 +97,42 @@ struct PageEditorView: View {
             .sheet(isPresented: $showingReader) {
                 ReadPageSheet(notebookID: notebookID, page: page)
             }
+            .sheet(isPresented: $showingPhoto) {
+                AddFromPhotoSheet { lines, tasks, style in
+                    writeFromPhoto(lines: lines, tasks: tasks, style: style, page: page)
+                }
+            }
+            .alert("Added from photo", isPresented: Binding(
+                get: { notice != nil },
+                set: { if !$0 { notice = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(notice ?? "")
+            }
         } else {
             ContentUnavailableView("Page not found", systemImage: "doc.questionmark")
         }
+    }
+}
+
+extension PageEditorView {
+    fileprivate func writeFromPhoto(lines: [String], tasks: [String], style: HandwritingStyle, page: Page) {
+        let written = library.writeHandwriting(
+            lines,
+            onto: page.id,
+            in: notebookID,
+            pageWidth: CGFloat(canvasWidth),
+            style: style
+        )
+        if !tasks.isEmpty {
+            library.addTasks(tasks, notebookID: notebookID, page: written.first ?? page)
+        }
+        canvasVersion += 1
+        var parts: [String] = []
+        if written.count > 1 { parts.append("It ran onto \(written.count - 1) more page\(written.count == 2 ? "" : "s") after this one.") }
+        if !tasks.isEmpty { parts.append(tasks.count == 1 ? "1 task added to Today." : "\(tasks.count) tasks added to Today.") }
+        notice = parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 }
 

@@ -18,12 +18,15 @@ struct DocketPadApp: App {
                     .tabItem { Label("Today", systemImage: "doc.text") }
                 NavigationStack { BooksView() }
                     .tabItem { Label("Books", systemImage: "books.vertical") }
+                NavigationStack { MeetingsView() }
+                    .tabItem { Label("Meetings", systemImage: "waveform") }
                 NavigationStack { SettingsView() }
                     .tabItem { Label("Settings", systemImage: "gearshape") }
             }
             .environmentObject(library)
             .tint(Brand.navy)
             .preferredColorScheme(.light)
+            .task { library.resumeUnfinishedMeetings() }
         }
         .onChange(of: scenePhase) { _, phase in
             // Refresh the morning nudge with today's count when leaving the app.

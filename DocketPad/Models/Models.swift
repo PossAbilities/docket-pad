@@ -89,10 +89,34 @@ struct NoteTask: Codable, Identifiable, Hashable {
     }
 }
 
+enum MeetingStatus: String, Codable {
+    case transcribing, summarising, ready, failed
+}
+
+struct Meeting: Codable, Identifiable, Hashable {
+    var id: UUID = UUID()
+    var title: String
+    var started: Date
+    var duration: TimeInterval
+    /// File name inside Documents/Meetings.
+    var audioFile: String
+    var status: MeetingStatus = .transcribing
+    var transcript: String = ""
+    var summary: String = ""
+    var actionPoints: [String] = []
+    var usedAppleIntelligence: Bool = false
+    var failure: String? = nil
+    /// The minutes page it was filed on, once filed.
+    var notebookID: UUID? = nil
+    var pageID: UUID? = nil
+}
+
 struct LibraryFile: Codable {
     var notebooks: [Notebook]
     var tasks: [NoteTask]
     var nextSheetNumber: Int
+    /// Optional so libraries saved before meetings existed still open.
+    var meetings: [Meeting]?
 }
 
 /// Navigation value for opening a page.

@@ -49,6 +49,11 @@ targets:
         UIAppFonts:
           - ArchivoNarrow-Bold.ttf
         UIUserInterfaceStyle: Light
+        UIBackgroundModes:
+          - audio
+        NSMicrophoneUsageDescription: Docket Pad records meetings so it can write them up for you. Recordings stay on this device.
+        NSSpeechRecognitionUsageDescription: Docket Pad turns meeting recordings into text on this device, to write the summary and action points.
+        NSCameraUsageDescription: Docket Pad scans paper notes so it can write them onto a page.
 
   DocketPadTests:
     type: bundle.unit-test
