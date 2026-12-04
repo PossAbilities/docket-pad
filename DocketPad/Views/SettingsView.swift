@@ -8,6 +8,7 @@ struct SettingsView: View {
     @AppStorage("checkInEnabled") private var checkInEnabled = false
     @AppStorage("checkInHour") private var checkInHour = 8
     @AppStorage("checkInMinute") private var checkInMinute = 30
+    @AppStorage(HandwritingStyle.storageKey) private var handwritingStyle = HandwritingStyle.casual.rawValue
 
     @State private var token = ""
     @State private var testState: TestState = .idle
@@ -69,6 +70,21 @@ struct SettingsView: View {
                 }
             } footer: {
                 Text("Weekdays only. Tells you how many tasks still need a decision.")
+            }
+
+            Section {
+                Picker("Style", selection: $handwritingStyle) {
+                    ForEach(HandwritingStyle.allCases) { style in
+                        Text(style.title).tag(style.rawValue)
+                    }
+                }
+                .pickerStyle(.segmented)
+                Image(uiImage: HandwritingWriter.preview(HandwritingStyle(rawValue: handwritingStyle) ?? .casual))
+                    .accessibilityHidden(true)
+            } header: {
+                Text("Handwriting")
+            } footer: {
+                Text("Used when Docket Pad writes on a page for you: text from a photo, and meeting minutes.")
             }
 
             Section {

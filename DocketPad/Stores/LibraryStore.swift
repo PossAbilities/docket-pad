@@ -8,19 +8,30 @@ import UIKit
 final class LibraryStore: ObservableObject {
     @Published private(set) var notebooks: [Notebook] = []
     @Published private(set) var tasks: [NoteTask] = []
+    @Published private(set) var meetings: [Meeting] = []
     private var nextSheetNumber = 1
 
     private let fileURL: URL
     private let drawingsURL: URL
+    let meetingsURL: URL
 
     init(directory: URL? = nil) {
         let base = directory ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         fileURL = base.appendingPathComponent("library.json")
         drawingsURL = base.appendingPathComponent("Drawings", isDirectory: true)
+        meetingsURL = base.appendingPathComponent("Meetings", isDirectory: true)
         try? FileManager.default.createDirectory(at: drawingsURL, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: meetingsURL, withIntermediateDirectories: true)
         load()
         if notebooks.isEmpty {
             createNotebook(title: "Notebook", shelf: "Work", cover: .navy, layout: .lined)
+        }
+    }
+
+    /// Picks up meetings that were still being processed when the app last closed.
+    func resumeUnfinishedMeetings() {
+        for meeting in meetings where meeting.status == .transcribing || meeting.status == .summarising {
+            process(meeting.id)
         }
     }
 
@@ -60,6 +71,20 @@ final class LibraryStore: ObservableObject {
         guard let index = notebooks.firstIndex(where: { $0.id == notebookID }) else { return nil }
         let page = Page(sheetNumber: takeSheetNumber(), layout: layout)
         notebooks[index].pages.append(page)
+        save()
+        return page
+    }
+
+    /// Adds a page straight after another one.
+    @discardableResult
+    func insertPage(after pageID: UUID, in notebookID: UUID, layout: PageLayout) -> Page? {
+        guard let b = notebooks.firstIndex(where: { $0.id == notebookID }) else { return nil }
+        let page = Page(sheetNumber: takeSheetNumber(), layout: layout)
+        if let p = notebooks[b].pages.firstIndex(where: { $0.id == pageID }) {
+            notebooks[b].pages.insert(page, at: p + 1)
+        } else {
+            notebooks[b].pages.append(page)
+        }
         save()
         return page
     }
@@ -171,6 +196,167 @@ final class LibraryStore: ObservableObject {
         return "\(title) · \(pageText) · \(date)"
     }
 
+    // MARK: Handwriting onto pages
+
+    /// Writes lines onto a page in handwriting, below any ink already there. Text that
+    /// doesn't fit carries on to new pages inserted after it. Returns the pages written on.
+    @discardableResult
+    func writeHandwriting(
+        _ lines: [String],
+        onto pageID: UUID,
+        in notebookID: UUID,
+        pageWidth: CGFloat,
+        style: HandwritingStyle = .current
+    ) -> [Page] {
+        guard var page = notebook(notebookID)?.pages.first(where: { $0.id == pageID }) else { return [] }
+        var remaining = lines
+        var written: [Page] = []
+        var drawing = self.drawing(for: page.id)
+        var start = HandwritingWriter.firstFreeBaseline(below: drawing)
+        let pageHeight = pageWidth * 1.414
+
+        for _ in 0..<30 {
+            let column = HandwritingWriter.columns(for: page.layout, pageWidth: pageWidth)
+            let last = HandwritingWriter.lastBaseline(for: page.layout, pageHeight: pageHeight)
+            let result = HandwritingWriter.write(
+                remaining,
+                in: WritingRegion(x: column.x, width: column.width, firstBaseline: start, lastBaseline: last),
+                style: style
+            )
+            if !result.strokes.isEmpty {
+                drawing.strokes.append(contentsOf: result.strokes)
+                saveDrawing(drawing, pageID: page.id, notebookID: notebookID)
+                written.append(page)
+            }
+            remaining = result.leftover
+            if remaining.isEmpty { break }
+            let nextLayout: PageLayout = (page.layout == .minutes || page.layout == .cornell) ? .lined : page.layout
+            guard let next = insertPage(after: page.id, in: notebookID, layout: nextLayout) else { break }
+            page = next
+            drawing = PKDrawing()
+            start = PaperRenderer.firstRule
+        }
+        return written
+    }
+
+    // MARK: Meetings
+
+    func audioURL(for meeting: Meeting) -> URL {
+        meetingsURL.appendingPathComponent(meeting.audioFile)
+    }
+
+    func meeting(_ id: UUID) -> Meeting? {
+        meetings.first { $0.id == id }
+    }
+
+    @discardableResult
+    func addMeeting(audio url: URL, started: Date, duration: TimeInterval, title: String) -> Meeting {
+        let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let meeting = Meeting(
+            title: clean.isEmpty ? "Meeting \(started.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)))" : clean,
+            started: started,
+            duration: duration,
+            audioFile: url.lastPathComponent
+        )
+        meetings.insert(meeting, at: 0)
+        save()
+        process(meeting.id)
+        return meeting
+    }
+
+    func updateMeeting(_ id: UUID, _ change: (inout Meeting) -> Void) {
+        guard let i = meetings.firstIndex(where: { $0.id == id }) else { return }
+        change(&meetings[i])
+        save()
+    }
+
+    func deleteMeeting(_ id: UUID) {
+        guard let i = meetings.firstIndex(where: { $0.id == id }) else { return }
+        try? FileManager.default.removeItem(at: audioURL(for: meetings[i]))
+        meetings.remove(at: i)
+        save()
+    }
+
+    /// Transcribes the recording, then writes the summary and action points.
+    func process(_ id: UUID) {
+        guard let meeting = meeting(id) else { return }
+        let url = audioURL(for: meeting)
+        Task {
+            do {
+                var transcript = meeting.transcript
+                if transcript.isEmpty {
+                    updateMeeting(id) { $0.status = .transcribing; $0.failure = nil }
+                    transcript = try await MeetingTranscriber.transcribe(url)
+                    updateMeeting(id) { $0.transcript = transcript }
+                }
+                updateMeeting(id) { $0.status = .summarising }
+                let notes = await MeetingSummariser.summarise(transcript)
+                updateMeeting(id) { m in
+                    if !notes.title.isEmpty, m.title.hasPrefix("Meeting ") { m.title = notes.title }
+                    m.summary = notes.summary
+                    m.actionPoints = notes.actionPoints
+                    m.usedAppleIntelligence = notes.usedAppleIntelligence
+                    m.status = .ready
+                }
+            } catch {
+                updateMeeting(id) { $0.status = .failed; $0.failure = error.localizedDescription }
+            }
+        }
+    }
+
+    /// Files a meeting in a book: a new minutes page with the summary written at the top
+    /// and the chosen actions in the carbon strip, which also go to Today.
+    @discardableResult
+    func fileMeeting(_ id: UUID, in notebookID: UUID, actions: [String], pageWidth: CGFloat) -> Page? {
+        guard let meeting = meeting(id), let page = addPage(to: notebookID, layout: .minutes) else { return nil }
+        let pageHeight = pageWidth * 1.414
+        let column = HandwritingWriter.columns(for: .minutes, pageWidth: pageWidth)
+        let style = HandwritingStyle.current
+
+        let when = meeting.started.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).hour().minute())
+        let minutes = max(1, Int((meeting.duration / 60).rounded()))
+        let topLines = [meeting.title, "\(when) - \(minutes) min", ""]
+            + MeetingSummariser.splitSentences(meeting.summary)
+        let top = HandwritingWriter.write(
+            topLines,
+            in: WritingRegion(
+                x: column.x,
+                width: column.width,
+                firstBaseline: PaperRenderer.firstRule,
+                lastBaseline: HandwritingWriter.lastBaseline(for: .minutes, pageHeight: pageHeight)
+            ),
+            style: style
+        )
+
+        let actionsTop = pageHeight * 0.74
+        let actionLines = actions.map { "[ ] \($0)" }
+        let bottom = HandwritingWriter.write(
+            actionLines,
+            in: WritingRegion(
+                x: 40,
+                width: pageWidth - 72,
+                firstBaseline: actionsTop + 66,
+                lastBaseline: pageHeight - 24
+            ),
+            style: style
+        )
+
+        saveDrawing(PKDrawing(strokes: top.strokes + bottom.strokes), pageID: page.id, notebookID: notebookID)
+        addTasks(actions, notebookID: notebookID, page: page)
+
+        // Anything that didn't fit carries on to the next page.
+        let overflow = top.leftover + (bottom.leftover.isEmpty ? [] : [""] + bottom.leftover)
+        if !overflow.isEmpty, let next = insertPage(after: page.id, in: notebookID, layout: .lined) {
+            writeHandwriting(overflow, onto: next.id, in: notebookID, pageWidth: pageWidth, style: style)
+        }
+
+        updateMeeting(id) {
+            $0.notebookID = notebookID
+            $0.pageID = page.id
+        }
+        return page
+    }
+
     // MARK: Thumbnails
 
     func thumbnail(for page: Page, width: CGFloat = 160) -> UIImage {
@@ -201,12 +387,13 @@ final class LibraryStore: ObservableObject {
         notebooks = file.notebooks
         tasks = file.tasks
         nextSheetNumber = file.nextSheetNumber
+        meetings = file.meetings ?? []
     }
 
     private func save() {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        let file = LibraryFile(notebooks: notebooks, tasks: tasks, nextSheetNumber: nextSheetNumber)
+        let file = LibraryFile(notebooks: notebooks, tasks: tasks, nextSheetNumber: nextSheetNumber, meetings: meetings)
         do {
             try encoder.encode(file).write(to: fileURL, options: [.atomic, .completeFileProtection])
         } catch {
