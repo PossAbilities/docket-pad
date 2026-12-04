@@ -96,6 +96,28 @@ final class LibraryStore: ObservableObject {
         save()
     }
 
+    /// Deletes a page and its ink. Returns the page to show next: the one that took its
+    /// place, or the one before if it was last. A book always keeps at least one page, so
+    /// deleting the only page leaves a fresh blank one of the same layout.
+    /// Tasks written on the page stay on Today.
+    @discardableResult
+    func deletePage(_ pageID: UUID, in notebookID: UUID) -> UUID? {
+        guard let b = notebooks.firstIndex(where: { $0.id == notebookID }),
+              let p = notebooks[b].pages.firstIndex(where: { $0.id == pageID }) else { return nil }
+        let removed = notebooks[b].pages.remove(at: p)
+        try? FileManager.default.removeItem(at: drawingURL(removed.id))
+        if notebooks[b].pages.isEmpty {
+            notebooks[b].pages.append(Page(sheetNumber: takeSheetNumber(), layout: removed.layout))
+        }
+        for i in meetings.indices where meetings[i].pageID == removed.id {
+            meetings[i].pageID = nil
+            meetings[i].notebookID = nil
+        }
+        save()
+        let pages = notebooks[b].pages
+        return pages[min(p, pages.count - 1)].id
+    }
+
     func pageNumber(of pageID: UUID, in notebookID: UUID) -> Int? {
         notebook(notebookID)?.pages.firstIndex(where: { $0.id == pageID }).map { $0 + 1 }
     }

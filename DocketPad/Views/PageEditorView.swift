@@ -13,20 +13,34 @@ struct PageEditorView: View {
     /// Bumped when ink is added from outside the canvas, so the canvas reloads it.
     @State private var canvasVersion = 0
     @State private var notice: String?
+    /// Which way the last page turn went, for the slide.
+    @State private var turnForward = true
+    @State private var openAtBottom = false
+    @State private var confirmDelete = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         if let book = library.notebook(notebookID),
            let index = book.pages.firstIndex(where: { $0.id == pageID }) {
             let page = book.pages[index]
-            PageCanvas(
-                layout: page.layout,
-                sheetNumber: page.sheetNumber,
-                initialDrawing: library.drawing(for: page.id),
-                pencilOnly: pencilOnly
-            ) { drawing in
-                library.saveDrawing(drawing, pageID: page.id, notebookID: notebookID)
+            ZStack {
+                PageCanvas(
+                    layout: page.layout,
+                    sheetNumber: page.sheetNumber,
+                    initialDrawing: library.drawing(for: page.id),
+                    pencilOnly: pencilOnly,
+                    isLastPage: index == book.pages.count - 1,
+                    isFirstPage: index == 0,
+                    startAtBottom: openAtBottom,
+                    onPullNext: { goForward(from: index, in: book) },
+                    onPullPrevious: { goBack(from: index, in: book) }
+                ) { drawing in
+                    library.saveDrawing(drawing, pageID: page.id, notebookID: notebookID)
+                }
+                .id("\(page.id.uuidString)-\(canvasVersion)")
+                .transition(pageTransition)
             }
-            .id("\(page.id.uuidString)-\(canvasVersion)")
+            .clipped()
             .ignoresSafeArea(edges: .bottom)
             .background {
                 GeometryReader { proxy in
@@ -41,14 +55,14 @@ struct PageEditorView: View {
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
-                        pageID = book.pages[index - 1].id
+                        goBack(from: index, in: book)
                     } label: {
                         Label("Previous page", systemImage: "chevron.up")
                     }
                     .disabled(index == 0)
 
                     Button {
-                        pageID = book.pages[index + 1].id
+                        goForward(from: index, in: book, addIfLast: false)
                     } label: {
                         Label("Next page", systemImage: "chevron.down")
                     }
@@ -71,7 +85,7 @@ struct PageEditorView: View {
                         ForEach(PageLayout.allCases) { layout in
                             Button {
                                 if let newPage = library.addPage(to: notebookID, layout: layout) {
-                                    pageID = newPage.id
+                                    turn(to: newPage.id, forward: true)
                                 }
                             } label: {
                                 Label(layout.title, systemImage: layout.symbol)
@@ -79,6 +93,12 @@ struct PageEditorView: View {
                         }
                     } label: {
                         Label("New page", systemImage: "plus.rectangle.on.rectangle")
+                    }
+
+                    Button(role: .destructive) {
+                        confirmDelete = true
+                    } label: {
+                        Label("Delete page", systemImage: "trash")
                     }
 
                     Button {
@@ -93,6 +113,19 @@ struct PageEditorView: View {
                         Label("Find tasks", systemImage: "text.viewfinder")
                     }
                 }
+            }
+            .confirmationDialog(
+                "Delete page \(index + 1)?",
+                isPresented: $confirmDelete,
+                titleVisibility: .visible
+            ) {
+                Button("Delete page", role: .destructive) {
+                    if let next = library.deletePage(page.id, in: notebookID) {
+                        turn(to: next, forward: true)
+                    }
+                }
+            } message: {
+                Text("The writing on it is deleted for good. Tasks you took from it stay on Today.")
             }
             .sheet(isPresented: $showingReader) {
                 ReadPageSheet(notebookID: notebookID, page: page)
@@ -117,6 +150,36 @@ struct PageEditorView: View {
 }
 
 extension PageEditorView {
+    fileprivate var pageTransition: AnyTransition {
+        if reduceMotion { return .opacity }
+        return .asymmetric(
+            insertion: .move(edge: turnForward ? .bottom : .top),
+            removal: .move(edge: turnForward ? .top : .bottom)
+        )
+    }
+
+    fileprivate func turn(to id: UUID, forward: Bool) {
+        turnForward = forward
+        openAtBottom = !forward
+        withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .timingCurve(0.32, 0.72, 0, 1, duration: 0.42)) {
+            pageID = id
+        }
+    }
+
+    /// Next page, or a new one (same layout) when you pull past the last page.
+    fileprivate func goForward(from index: Int, in book: Notebook, addIfLast: Bool = true) {
+        if index + 1 < book.pages.count {
+            turn(to: book.pages[index + 1].id, forward: true)
+        } else if addIfLast, let page = library.addPage(to: notebookID, layout: book.pages[index].layout) {
+            turn(to: page.id, forward: true)
+        }
+    }
+
+    fileprivate func goBack(from index: Int, in book: Notebook) {
+        guard index > 0 else { return }
+        turn(to: book.pages[index - 1].id, forward: false)
+    }
+
     fileprivate func writeFromPhoto(lines: [String], tasks: [String], style: HandwritingStyle, page: Page) {
         let written = library.writeHandwriting(
             lines,

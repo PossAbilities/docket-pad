@@ -5,11 +5,20 @@ import UIKit
 /// A PencilKit canvas with the page's paper drawn underneath.
 /// With `pencilOnly`, only Apple Pencil writes: a resting hand or finger is ignored,
 /// and fingers scroll instead.
+///
+/// Dragging past the bottom of the page and letting go turns to the next page (or adds
+/// one on the last page); dragging past the top goes back.
 struct PageCanvas: UIViewRepresentable {
     let layout: PageLayout
     let sheetNumber: Int
     let initialDrawing: PKDrawing
     let pencilOnly: Bool
+    var isLastPage = true
+    var isFirstPage = true
+    /// Open scrolled to the bottom, for when you've come back up from the next page.
+    var startAtBottom = false
+    var onPullNext: () -> Void = {}
+    var onPullPrevious: () -> Void = {}
     let onChange: (PKDrawing) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -28,6 +37,9 @@ struct PageCanvas: UIViewRepresentable {
         canvas.alwaysBounceVertical = true
         canvas.drawingPolicy = policy
         canvas.tool = PKInkingTool(.pen, color: .black, width: 3)
+        canvas.startAtBottom = startAtBottom
+        context.coordinator.configure(self)
+        canvas.updatePullLabels(isLastPage: isLastPage, isFirstPage: isFirstPage)
 
         let picker = context.coordinator.toolPicker
         picker.colorUserInterfaceStyle = .light
@@ -39,6 +51,8 @@ struct PageCanvas: UIViewRepresentable {
 
     func updateUIView(_ canvas: PaperCanvasView, context: Context) {
         context.coordinator.onChange = onChange
+        context.coordinator.configure(self)
+        canvas.updatePullLabels(isLastPage: isLastPage, isFirstPage: isFirstPage)
         canvas.drawingPolicy = policy
         canvas.layout = layout
         canvas.sheetNumber = sheetNumber
@@ -57,14 +71,53 @@ struct PageCanvas: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, PKCanvasViewDelegate {
         var onChange: (PKDrawing) -> Void
+        var onPullNext: () -> Void = {}
+        var onPullPrevious: () -> Void = {}
+        var isFirstPage = true
         let toolPicker = PKToolPicker()
+
+        /// How far past the edge you drag before letting go turns the page.
+        static let threshold: CGFloat = 90
+        private var armed: PaperCanvasView.PullEdge?
+        private let haptic = UIImpactFeedbackGenerator(style: .light)
 
         init(onChange: @escaping (PKDrawing) -> Void) {
             self.onChange = onChange
         }
 
+        func configure(_ canvas: PageCanvas) {
+            onPullNext = canvas.onPullNext
+            onPullPrevious = canvas.onPullPrevious
+            isFirstPage = canvas.isFirstPage
+        }
+
         func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
             onChange(canvasView.drawing)
+        }
+
+        func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+            haptic.prepare()
+        }
+
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            guard let canvas = scrollView as? PaperCanvasView, scrollView.isDragging else { return }
+            let edge = canvas.pull(threshold: Self.threshold, allowTop: !isFirstPage)
+            if edge != armed {
+                armed = edge
+                if edge != nil { haptic.impactOccurred() }
+                canvas.setPullArmed(edge)
+            }
+        }
+
+        func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+            let edge = armed
+            armed = nil
+            (scrollView as? PaperCanvasView)?.setPullArmed(nil)
+            switch edge {
+            case .bottom: onPullNext()
+            case .top: onPullPrevious()
+            case nil: break
+            }
         }
     }
 }
@@ -78,14 +131,71 @@ final class PaperCanvasView: PKCanvasView {
         didSet { if oldValue != sheetNumber { invalidatePaper() } }
     }
 
+    enum PullEdge { case top, bottom }
+
+    var startAtBottom = false
+    private var didInitialScroll = false
+
     private let paperView = UIImageView()
     private var paperSize: CGSize = .zero
+    private let bottomLabel = PaperCanvasView.makePullLabel()
+    private let topLabel = PaperCanvasView.makePullLabel()
+    private var bottomText = ("", "")
+    private var topText = ("", "")
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         paperView.isUserInteractionEnabled = false
         paperView.accessibilityElementsHidden = true
         insertSubview(paperView, at: 0)
+        addSubview(bottomLabel)
+        addSubview(topLabel)
+    }
+
+    private static func makePullLabel() -> UILabel {
+        let label = UILabel()
+        label.font = UIFont.monospacedSystemFont(ofSize: 13, weight: .semibold)
+        label.textColor = UIColor(red: 0.42, green: 0.45, blue: 0.52, alpha: 1)
+        label.textAlignment = .center
+        label.isUserInteractionEnabled = false
+        label.isAccessibilityElement = false
+        label.alpha = 0
+        return label
+    }
+
+    /// Text shown while pulling (before and after the turn point).
+    func updatePullLabels(isLastPage: Bool, isFirstPage: Bool) {
+        bottomText = isLastPage
+            ? ("PULL FOR A NEW PAGE", "LET GO FOR A NEW PAGE")
+            : ("PULL FOR THE NEXT PAGE", "LET GO FOR THE NEXT PAGE")
+        topText = isFirstPage ? ("", "") : ("PULL FOR THE PAGE BEFORE", "LET GO FOR THE PAGE BEFORE")
+        bottomLabel.text = bottomText.0
+        topLabel.text = topText.0
+    }
+
+    /// Which edge you've dragged past far enough to turn the page, if any.
+    func pull(threshold: CGFloat, allowTop: Bool) -> PullEdge? {
+        let y = contentOffset.y
+        let pastBottom = y + bounds.height - adjustedContentInset.bottom - contentSize.height
+        let pastTop = -(y + adjustedContentInset.top)
+        bottomLabel.alpha = min(1, max(0, pastBottom / threshold))
+        topLabel.alpha = allowTop ? min(1, max(0, pastTop / threshold)) : 0
+        if pastBottom >= threshold { return .bottom }
+        if allowTop, pastTop >= threshold { return .top }
+        return nil
+    }
+
+    func setPullArmed(_ edge: PullEdge?) {
+        bottomLabel.text = edge == .bottom ? bottomText.1 : bottomText.0
+        topLabel.text = edge == .top ? topText.1 : topText.0
+        let ink = UIColor(red: 0.12, green: 0.18, blue: 0.36, alpha: 1)
+        let muted = UIColor(red: 0.42, green: 0.45, blue: 0.52, alpha: 1)
+        bottomLabel.textColor = edge == .bottom ? ink : muted
+        topLabel.textColor = edge == .top ? ink : muted
+        if edge == nil {
+            bottomLabel.alpha = 0
+            topLabel.alpha = 0
+        }
     }
 
     required init?(coder: NSCoder) {
@@ -111,5 +221,15 @@ final class PaperCanvasView: PKCanvasView {
             paperView.frame = CGRect(origin: .zero, size: size)
         }
         sendSubviewToBack(paperView)
+        bottomLabel.frame = CGRect(x: 0, y: size.height + 28, width: width, height: 20)
+        topLabel.frame = CGRect(x: 0, y: -48, width: width, height: 20)
+
+        if !didInitialScroll, bounds.height > 0 {
+            didInitialScroll = true
+            if startAtBottom {
+                let bottom = max(-adjustedContentInset.top, size.height - bounds.height + adjustedContentInset.bottom)
+                setContentOffset(CGPoint(x: 0, y: bottom), animated: false)
+            }
+        }
     }
 }

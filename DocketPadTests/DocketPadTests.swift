@@ -201,6 +201,26 @@ final class MeetingStoreTests: XCTestCase {
         XCTAssertTrue(store.meetings.isEmpty)
     }
 
+    func testDeletingAPageShowsTheNextOneAndKeepsTasks() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let store = LibraryStore(directory: dir)
+        let book = try XCTUnwrap(store.notebooks.first)
+        let second = try XCTUnwrap(store.addPage(to: book.id, layout: .lined))
+        let third = try XCTUnwrap(store.addPage(to: book.id, layout: .dots))
+        store.addTasks(["Ring venue"], notebookID: book.id, page: second)
+
+        XCTAssertEqual(store.deletePage(second.id, in: book.id), third.id, "The page after takes its place")
+        XCTAssertEqual(store.notebook(book.id)?.pages.count, 2)
+        XCTAssertEqual(store.tasks.count, 1, "Tasks stay on Today")
+
+        XCTAssertEqual(store.deletePage(third.id, in: book.id), store.notebook(book.id)?.pages.first?.id, "Deleting the last page goes back one")
+        let only = try XCTUnwrap(store.notebook(book.id)?.pages.first)
+        let fresh = try XCTUnwrap(store.deletePage(only.id, in: book.id))
+        XCTAssertNotEqual(fresh, only.id, "A book always keeps one page")
+        XCTAssertEqual(store.notebook(book.id)?.pages.count, 1)
+    }
+
     func testWritingOverflowsOntoANewPageAfterTheCurrentOne() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
