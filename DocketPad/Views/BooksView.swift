@@ -2,7 +2,13 @@ import SwiftUI
 
 struct BooksView: View {
     @EnvironmentObject private var library: LibraryStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showingNewBook = false
+    @State private var selecting = false
+    @State private var selected: [UUID] = []
+    @State private var editing: Notebook?
+    @State private var pendingDelete: Set<UUID> = []
+    @State private var pendingMerge: (books: [UUID], into: UUID)?
 
     private let columns = [GridItem(.adaptive(minimum: 150, maximum: 190), spacing: 22, alignment: .top)]
 
@@ -16,10 +22,7 @@ struct BooksView: View {
                             .foregroundStyle(Brand.navy)
                         LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
                             ForEach(library.books(on: shelf)) { book in
-                                NavigationLink(value: book.id) {
-                                    CoverView(book: book, openCount: openCount(book))
-                                }
-                                .buttonStyle(.plain)
+                                bookTile(book)
                             }
                         }
                     }
@@ -28,12 +31,36 @@ struct BooksView: View {
             .padding(24)
         }
         .background(Brand.desk)
-        .navigationTitle("Books")
+        .navigationTitle(selecting ? selectionTitle : "Books")
         .toolbar {
-            Button {
-                showingNewBook = true
-            } label: {
-                Label("New book", systemImage: "plus")
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if selecting {
+                    Button("Done") { endSelecting() }
+                } else {
+                    Button("Select") { withAnimation(motion) { selecting = true } }
+                    Button {
+                        showingNewBook = true
+                    } label: {
+                        Label("New book", systemImage: "plus")
+                    }
+                }
+            }
+            if selecting {
+                ToolbarItemGroup(placement: .bottomBar) {
+                    Button {
+                        if let into = selected.first { pendingMerge = (selected, into) }
+                    } label: {
+                        Label("Merge", systemImage: "rectangle.stack.badge.plus")
+                    }
+                    .disabled(selected.count < 2)
+                    Spacer()
+                    Button(role: .destructive) {
+                        pendingDelete = Set(selected)
+                    } label: {
+                        Label("Delete", systemImage: "trash")
+                    }
+                    .disabled(selected.isEmpty)
+                }
             }
         }
         .navigationDestination(for: UUID.self) { id in
@@ -45,11 +72,178 @@ struct BooksView: View {
         .sheet(isPresented: $showingNewBook) {
             NewBookSheet()
         }
+        .sheet(item: $editing) { book in
+            EditBookSheet(book: book)
+        }
+        .confirmationDialog(
+            pendingDelete.count == 1 ? "Delete this book?" : "Delete \(pendingDelete.count) books?",
+            isPresented: Binding(get: { !pendingDelete.isEmpty }, set: { if !$0 { pendingDelete = [] } }),
+            titleVisibility: .visible
+        ) {
+            Button(pendingDelete.count == 1 ? "Delete book" : "Delete books", role: .destructive) {
+                library.deleteNotebooks(pendingDelete)
+                pendingDelete = []
+                endSelecting()
+            }
+        } message: {
+            Text("All the pages and writing in \(pendingDelete.count == 1 ? "it" : "them") are deleted for good. Tasks you took from \(pendingDelete.count == 1 ? "it" : "them") stay on Today.")
+        }
+        .confirmationDialog(
+            mergeTitle,
+            isPresented: Binding(get: { pendingMerge != nil }, set: { if !$0 { pendingMerge = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Merge") {
+                if let merge = pendingMerge { library.mergeNotebooks(merge.books, into: merge.into) }
+                pendingMerge = nil
+                endSelecting()
+            }
+        } message: {
+            Text("The other books' pages are added to the end of it, in order, and the empty books are removed. No writing is lost.")
+        }
+    }
+
+    @ViewBuilder
+    private func bookTile(_ book: Notebook) -> some View {
+        let isSelected = selected.contains(book.id)
+        Group {
+            if selecting {
+                Button {
+                    toggle(book.id)
+                } label: {
+                    CoverView(book: book, openCount: openCount(book))
+                        .overlay(alignment: .topTrailing) { SelectionMark(isSelected: isSelected) }
+                        .opacity(isSelected || selected.isEmpty ? 1 : 0.75)
+                }
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            } else {
+                NavigationLink(value: book.id) {
+                    CoverView(book: book, openCount: openCount(book))
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button { editing = book } label: { Label("Rename, shelf and cover", systemImage: "pencil") }
+            Button { library.duplicateNotebook(book.id) } label: { Label("Duplicate", systemImage: "plus.square.on.square") }
+            let others = library.notebooks.filter { $0.id != book.id }
+            if !others.isEmpty {
+                Menu {
+                    ForEach(others) { other in
+                        Button(other.title) { pendingMerge = ([other.id, book.id], other.id) }
+                    }
+                } label: {
+                    Label("Merge into…", systemImage: "rectangle.stack.badge.plus")
+                }
+            }
+            Button {
+                withAnimation(motion) {
+                    selecting = true
+                    if !selected.contains(book.id) { selected.append(book.id) }
+                }
+            } label: {
+                Label("Select", systemImage: "checkmark.circle")
+            }
+            Divider()
+            Button(role: .destructive) { pendingDelete = [book.id] } label: { Label("Delete", systemImage: "trash") }
+        }
+    }
+
+    private var motion: Animation? { reduceMotion ? nil : .easeOut(duration: 0.2) }
+
+    private var selectionTitle: String {
+        selected.isEmpty ? "Select books" : (selected.count == 1 ? "1 book" : "\(selected.count) books")
+    }
+
+    private var mergeTitle: String {
+        guard let merge = pendingMerge, let target = library.notebook(merge.into) else { return "Merge books?" }
+        let count = merge.books.filter { $0 != merge.into }.count
+        return count == 1 ? "Merge into \u{201C}\(target.title)\u{201D}?" : "Merge \(count) books into \u{201C}\(target.title)\u{201D}?"
+    }
+
+    private func toggle(_ id: UUID) {
+        if let i = selected.firstIndex(of: id) { selected.remove(at: i) } else { selected.append(id) }
+    }
+
+    private func endSelecting() {
+        withAnimation(motion) {
+            selecting = false
+            selected = []
+        }
     }
 
     private func openCount(_ book: Notebook) -> Int {
         let now = Date()
         return library.tasks.filter { $0.notebookID == book.id && $0.needsDecision(at: now) }.count
+    }
+}
+
+/// The tick shown on books and pages in Select mode.
+struct SelectionMark: View {
+    let isSelected: Bool
+
+    var body: some View {
+        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+            .font(.system(size: 24, weight: .semibold))
+            .symbolRenderingMode(.palette)
+            .foregroundStyle(isSelected ? Color.white : Brand.secondary, isSelected ? Brand.navy : Color.white.opacity(0.9))
+            .background(Circle().fill(isSelected ? Brand.navy : Color.white.opacity(0.85)).padding(2))
+            .padding(8)
+            .accessibilityHidden(true)
+    }
+}
+
+/// Rename a book, move it to another shelf, or change its cover.
+struct EditBookSheet: View {
+    @EnvironmentObject private var library: LibraryStore
+    @Environment(\.dismiss) private var dismiss
+    let book: Notebook
+
+    @State private var title = ""
+    @State private var shelf = ""
+    @State private var cover: CoverColour = .navy
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Name and shelf") {
+                    TextField("Name", text: $title)
+                    TextField("Shelf", text: $shelf)
+                    if !library.shelves.isEmpty {
+                        Picker("Existing shelves", selection: $shelf) {
+                            ForEach(library.shelves, id: \.self) { Text($0).tag($0) }
+                        }
+                    }
+                }
+                Section("Cover") {
+                    Picker("Cover", selection: $cover) {
+                        ForEach(CoverColour.allCases) { colour in
+                            Text(colour.title).tag(colour)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+            }
+            .navigationTitle("Edit book")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        library.updateNotebook(book.id, title: title, shelf: shelf, cover: cover)
+                        dismiss()
+                    }
+                    .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+            .onAppear {
+                title = book.title
+                shelf = book.shelf
+                cover = book.cover
+            }
+        }
     }
 }
 
@@ -102,7 +296,15 @@ struct CoverView: View {
 
 struct BookView: View {
     @EnvironmentObject private var library: LibraryStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("lastCanvasWidth") private var canvasWidth: Double = 834
     let notebookID: UUID
+
+    @State private var selecting = false
+    @State private var selected: Set<UUID> = []
+    @State private var pendingDelete: Set<UUID> = []
+    @State private var pendingMerge: Set<UUID> = []
+    @State private var notice: String?
 
     private let columns = [GridItem(.adaptive(minimum: 140, maximum: 180), spacing: 20, alignment: .top)]
 
@@ -111,41 +313,205 @@ struct BookView: View {
             ScrollView {
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 20) {
                     ForEach(Array(book.pages.enumerated()), id: \.element.id) { index, page in
-                        NavigationLink(value: PageRoute(notebookID: book.id, pageID: page.id)) {
-                            VStack(spacing: 6) {
-                                Image(uiImage: library.thumbnail(for: page))
-                                    .resizable()
-                                    .aspectRatio(contentMode: .fit)
-                                    .clipShape(RoundedRectangle(cornerRadius: 3))
-                                    .shadow(color: Brand.navy.opacity(0.12), radius: 3, y: 2)
-                                Text("Page \(index + 1) · \(page.layout.title)")
-                                    .font(.footnote)
-                                    .foregroundStyle(Brand.secondary)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Page \(index + 1), \(page.layout.title)")
+                        pageTile(page, index: index, in: book)
                     }
                 }
                 .padding(24)
             }
             .background(Brand.desk)
-            .navigationTitle(book.title)
+            .navigationTitle(selecting ? selectionTitle : book.title)
             .toolbar {
-                Menu {
-                    ForEach(PageLayout.allCases) { layout in
-                        Button {
-                            library.addPage(to: book.id, layout: layout)
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if selecting {
+                        Button(selected.count == book.pages.count ? "Select none" : "Select all") {
+                            selected = selected.count == book.pages.count ? [] : Set(book.pages.map(\.id))
+                        }
+                        Button("Done") { endSelecting() }
+                    } else {
+                        Button("Select") { withAnimation(motion) { selecting = true } }
+                        Menu {
+                            ForEach(PageLayout.allCases) { layout in
+                                Button {
+                                    library.addPage(to: book.id, layout: layout)
+                                } label: {
+                                    Label(layout.title, systemImage: layout.symbol)
+                                }
+                            }
                         } label: {
-                            Label(layout.title, systemImage: layout.symbol)
+                            Label("New page", systemImage: "plus")
                         }
                     }
-                } label: {
-                    Label("New page", systemImage: "plus")
                 }
+                if selecting {
+                    ToolbarItemGroup(placement: .bottomBar) {
+                        Button {
+                            pendingMerge = selected
+                        } label: {
+                            Label("Merge", systemImage: "rectangle.compress.vertical")
+                        }
+                        .disabled(selected.count < 2)
+                        Spacer()
+                        moveMenu(pages: selected, from: book)
+                            .disabled(selected.isEmpty)
+                        Spacer()
+                        Button {
+                            library.duplicatePages(selected, in: book.id)
+                            endSelecting()
+                        } label: {
+                            Label("Duplicate", systemImage: "plus.square.on.square")
+                        }
+                        .disabled(selected.isEmpty)
+                        Spacer()
+                        Button(role: .destructive) {
+                            pendingDelete = selected
+                        } label: {
+                            Label("Delete", systemImage: "trash")
+                        }
+                        .disabled(selected.isEmpty)
+                    }
+                }
+            }
+            .confirmationDialog(
+                pendingDelete.count == 1 ? "Delete this page?" : "Delete \(pendingDelete.count) pages?",
+                isPresented: Binding(get: { !pendingDelete.isEmpty }, set: { if !$0 { pendingDelete = [] } }),
+                titleVisibility: .visible
+            ) {
+                Button(pendingDelete.count == 1 ? "Delete page" : "Delete pages", role: .destructive) {
+                    library.deletePages(pendingDelete, in: book.id)
+                    pendingDelete = []
+                    endSelecting()
+                }
+            } message: {
+                Text("The writing is deleted for good. Tasks you took from \(pendingDelete.count == 1 ? "it" : "them") stay on Today.")
+            }
+            .confirmationDialog(
+                "Merge \(pendingMerge.count) pages?",
+                isPresented: Binding(get: { !pendingMerge.isEmpty }, set: { if !$0 { pendingMerge = [] } }),
+                titleVisibility: .visible
+            ) {
+                Button("Merge") {
+                    library.mergePages(pendingMerge, in: book.id, pageWidth: CGFloat(canvasWidth))
+                    pendingMerge = []
+                    endSelecting()
+                }
+            } message: {
+                Text("The writing from each page is moved onto the first one, one after another, still on the lines. If it doesn't all fit, it carries on to a new page. The emptied pages are removed.")
             }
         } else {
             ContentUnavailableView("Book not found", systemImage: "book.closed")
+        }
+    }
+
+    @ViewBuilder
+    private func pageTile(_ page: Page, index: Int, in book: Notebook) -> some View {
+        let isSelected = selected.contains(page.id)
+        let tile = VStack(spacing: 6) {
+            Image(uiImage: library.thumbnail(for: page))
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                .clipShape(RoundedRectangle(cornerRadius: 3))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 3)
+                        .strokeBorder(Brand.navy, lineWidth: isSelected ? 3 : 0)
+                }
+                .shadow(color: Brand.navy.opacity(0.12), radius: 3, y: 2)
+                .overlay(alignment: .topTrailing) {
+                    if selecting { SelectionMark(isSelected: isSelected) }
+                }
+            Text("Page \(index + 1) · \(page.layout.title)")
+                .font(.footnote)
+                .foregroundStyle(Brand.secondary)
+        }
+        Group {
+            if selecting {
+                Button {
+                    if isSelected { selected.remove(page.id) } else { selected.insert(page.id) }
+                } label: { tile }
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            } else {
+                NavigationLink(value: PageRoute(notebookID: book.id, pageID: page.id)) { tile }
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Page \(index + 1), \(page.layout.title)")
+        .contextMenu {
+            Button {
+                library.duplicatePages([page.id], in: book.id)
+            } label: {
+                Label("Duplicate", systemImage: "plus.square.on.square")
+            }
+            Menu {
+                ForEach(PageLayout.allCases) { layout in
+                    Button {
+                        library.insertPage(after: page.id, in: book.id, layout: layout)
+                    } label: {
+                        Label(layout.title, systemImage: layout.symbol)
+                    }
+                }
+            } label: {
+                Label("New page after", systemImage: "plus.rectangle.on.rectangle")
+            }
+            Picker(selection: Binding(
+                get: { page.layout },
+                set: { library.setLayout($0, pageID: page.id, notebookID: book.id) }
+            )) {
+                ForEach(PageLayout.allCases) { layout in
+                    Label(layout.title, systemImage: layout.symbol).tag(layout)
+                }
+            } label: {
+                Label("Layout", systemImage: "doc.richtext")
+            }
+            .pickerStyle(.menu)
+            moveMenu(pages: [page.id], from: book)
+            Button {
+                withAnimation(motion) {
+                    selecting = true
+                    selected.insert(page.id)
+                }
+            } label: {
+                Label("Select", systemImage: "checkmark.circle")
+            }
+            Divider()
+            Button(role: .destructive) {
+                pendingDelete = [page.id]
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
+        } preview: {
+            Image(uiImage: library.thumbnail(for: page, width: 360))
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                .frame(width: 360)
+        }
+    }
+
+    private func moveMenu(pages: Set<UUID>, from book: Notebook) -> some View {
+        Menu {
+            let others = library.notebooks.filter { $0.id != book.id }
+            if others.isEmpty {
+                Text("Make another book first")
+            }
+            ForEach(others) { other in
+                Button(other.title) {
+                    library.movePages(pages, from: book.id, to: other.id)
+                    endSelecting()
+                }
+            }
+        } label: {
+            Label("Move to book", systemImage: "folder")
+        }
+    }
+
+    private var motion: Animation? { reduceMotion ? nil : .easeOut(duration: 0.2) }
+
+    private var selectionTitle: String {
+        selected.isEmpty ? "Select pages" : (selected.count == 1 ? "1 page" : "\(selected.count) pages")
+    }
+
+    private func endSelecting() {
+        withAnimation(motion) {
+            selecting = false
+            selected = []
         }
     }
 }

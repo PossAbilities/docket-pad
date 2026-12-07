@@ -21,6 +21,9 @@ struct PageCanvas: UIViewRepresentable {
     var onPullPrevious: () -> Void = {}
     /// Level each new line of writing and sit it on the rule after a pause.
     var tidyWriting = false
+    /// Rewrite each new line in the chosen handwriting style after a pause.
+    var smartWriting = false
+    var smartUndo: SmartUndo?
     let onChange: (PKDrawing) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -93,11 +96,18 @@ struct PageCanvas: UIViewRepresentable {
             onPullPrevious = canvas.onPullPrevious
             isFirstPage = canvas.isFirstPage
             layout = canvas.layout
-            if canvas.tidyWriting != tidyWriting {
+            smartUndo = canvas.smartUndo
+            if canvas.tidyWriting != tidyWriting || canvas.smartWriting != smartWriting {
                 tidyWriting = canvas.tidyWriting
+                smartWriting = canvas.smartWriting
                 tidyWork?.cancel()
             }
         }
+
+        private var neatening: Bool { tidyWriting || smartWriting }
+        weak var smartUndo: SmartUndo?
+        var smartWriting = false
+        private var converting = false
 
         // MARK: Tidy writing
 
@@ -115,10 +125,10 @@ struct PageCanvas: UIViewRepresentable {
             onChange(canvasView.drawing)
             guard !applyingTidy else { return }
             let count = canvasView.drawing.strokes.count
-            if !tidyWriting || count < tidiedCount {
-                // Erasing or tidy off: don't go back and move older writing later.
-                tidiedCount = tidyWriting ? min(tidiedCount, count) : count
-                if !tidyWriting { return }
+            if !neatening || count < tidiedCount {
+                // Erasing or switched off: don't go back and change older writing later.
+                tidiedCount = neatening ? min(tidiedCount, count) : count
+                if !neatening { return }
             }
             scheduleTidy(canvasView)
         }
@@ -130,7 +140,7 @@ struct PageCanvas: UIViewRepresentable {
 
         func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
             usingTool = false
-            if tidyWriting { scheduleTidy(canvasView) }
+            if neatening { scheduleTidy(canvasView) }
         }
 
         private func scheduleTidy(_ canvasView: PKCanvasView) {
@@ -144,14 +154,49 @@ struct PageCanvas: UIViewRepresentable {
         }
 
         private func tidy(_ canvasView: PKCanvasView) {
-            guard tidyWriting, !usingTool else { return }
-            let strokes = canvasView.drawing.strokes
+            guard neatening, !usingTool, !converting else { return }
+            let before = canvasView.drawing
+            let strokes = before.strokes
             guard tidiedCount < strokes.count else { return }
-            let tidied = HandwritingTidier.tidy(strokes, from: tidiedCount, layout: layout)
-            tidiedCount = strokes.count
-            guard tidied.indices.contains(where: { tidied[$0].transform != strokes[$0].transform }) else { return }
+            let start = tidiedCount
+            let tidied = tidyWriting ? HandwritingTidier.tidy(strokes, from: start, layout: layout) : strokes
+
+            guard smartWriting else {
+                tidiedCount = strokes.count
+                guard tidied.indices.contains(where: { tidied[$0].transform != strokes[$0].transform }) else { return }
+                apply(PKDrawing(strokes: tidied), to: canvasView)
+                return
+            }
+
+            converting = true
+            let style = HandwritingStyle.current
+            let width = canvasView.bounds.width
+            Task { @MainActor in
+                let result = await SmartWriting.convert(tidied, from: start, layout: layout, pageWidth: width, style: style)
+                converting = false
+                // Something new was written while reading: try again after the next pause.
+                guard canvasView.drawing.strokes.count == strokes.count else {
+                    scheduleTidy(canvasView)
+                    return
+                }
+                tidiedCount = result.strokes.count
+                let changedByTidy = tidied.indices.contains { tidied[$0].transform != strokes[$0].transform }
+                guard result.convertedLines > 0 || changedByTidy else { return }
+                let after = PKDrawing(strokes: result.strokes)
+                apply(after, to: canvasView)
+                if result.convertedLines > 0 {
+                    smartUndo?.offer(canvas: canvasView, before: before, after: after, lines: result.convertedLines, style: style) { [weak self] restored in
+                        guard let self else { return }
+                        self.tidiedCount = restored.strokes.count
+                        self.onChange(restored)
+                    }
+                }
+            }
+        }
+
+        private func apply(_ drawing: PKDrawing, to canvasView: PKCanvasView) {
             applyingTidy = true
-            canvasView.drawing = PKDrawing(strokes: tidied)
+            canvasView.drawing = drawing
             applyingTidy = false
             onChange(canvasView.drawing)
         }

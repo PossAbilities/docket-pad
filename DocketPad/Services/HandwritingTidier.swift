@@ -60,11 +60,7 @@ enum HandwritingTidier {
         // Text is wide and short; tall or tiny groups are probably drawings or marks.
         guard bounds.width >= 60, bounds.height <= spacing * 2.6, bounds.width > bounds.height * 1.5 else { return nil }
 
-        // The bottom of each stroke traces the baseline.
-        let bottoms = line.map { stroke -> CGPoint in
-            let points = stroke.path.interpolatedPoints(by: .distance(3)).map { $0.location.applying(stroke.transform) }
-            return points.max(by: { $0.y < $1.y }) ?? CGPoint(x: stroke.renderBounds.midX, y: stroke.renderBounds.maxY)
-        }
+        let bottoms = strokeBottoms(line)
 
         var transform = CGAffineTransform.identity
         let angle = slopeAngle(bottoms)
@@ -78,15 +74,31 @@ enum HandwritingTidier {
         if snapsToRules(layout) {
             let levelled = bottoms.map { $0.applying(transform).y }.sorted()
             let baseline = levelled[levelled.count / 2]
-            let first = PaperRenderer.firstRule
-            let rule = first + ((baseline - first) / spacing).rounded() * spacing
-            // Sit just on the rule, but only if the line was clearly meant for it.
-            let shift = rule - 2 - baseline
-            if rule >= first, abs(shift) <= spacing * 0.45, abs(shift) >= 1 {
-                transform = transform.concatenating(CGAffineTransform(translationX: 0, y: shift))
+            if let rule = ruleBelow(baseline) {
+                let shift = rule - 2 - baseline
+                if abs(shift) >= 1 {
+                    transform = transform.concatenating(CGAffineTransform(translationX: 0, y: shift))
+                }
             }
         }
         return transform.isIdentity ? nil : transform
+    }
+
+    /// The lowest point of each stroke; together they trace the baseline.
+    static func strokeBottoms(_ line: [PKStroke]) -> [CGPoint] {
+        line.map { stroke -> CGPoint in
+            let points = stroke.path.interpolatedPoints(by: .distance(3)).map { $0.location.applying(stroke.transform) }
+            return points.max(by: { $0.y < $1.y }) ?? CGPoint(x: stroke.renderBounds.midX, y: stroke.renderBounds.maxY)
+        }
+    }
+
+    /// The ruled line writing should drop onto: the one below it, unless the writing has
+    /// only just crossed a line (then that one).
+    static func ruleBelow(_ baseline: CGFloat) -> CGFloat? {
+        let first = PaperRenderer.firstRule
+        let spacing = PaperRenderer.ruleSpacing
+        let rule = first + ceil((baseline - first - spacing * 0.3) / spacing) * spacing
+        return rule >= first ? rule : nil
     }
 
     /// Least-squares slope through the points, as an angle.
