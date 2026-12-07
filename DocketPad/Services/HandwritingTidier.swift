@@ -49,7 +49,34 @@ enum HandwritingTidier {
                 lines.append(((bounds.minY + inset)...(bounds.maxY - inset), [index]))
             }
         }
-        return lines.map(\.members)
+        // Dots, dashes and i-dots on their own become part of the line they sit beside,
+        // so they move (or get rewritten) with it rather than being left behind.
+        let spacing = PaperRenderer.ruleSpacing
+        func bounds(_ members: [Int]) -> CGRect {
+            members.reduce(CGRect.null) { $0.union(strokes[$1].renderBounds) }
+        }
+        func isMark(_ members: [Int]) -> Bool {
+            let b = bounds(members)
+            return members.count <= 2 && b.width < 22 && b.height < 22
+        }
+        var groups = lines.map(\.members)
+        var marks: [[Int]] = []
+        groups.removeAll { members in
+            if isMark(members) { marks.append(members); return true }
+            return false
+        }
+        for mark in marks {
+            let m = bounds(mark)
+            let target = groups.indices
+                .filter { i in
+                    let b = bounds(groups[i])
+                    return m.midY >= b.minY - spacing * 0.6 && m.midY <= b.maxY + spacing * 0.3
+                        && m.midX >= b.minX - 40 && m.midX <= b.maxX + 40
+                }
+                .min { abs(bounds(groups[$0]).midY - m.midY) < abs(bounds(groups[$1]).midY - m.midY) }
+            if let target { groups[target].append(contentsOf: mark) } else { groups.append(mark) }
+        }
+        return groups
     }
 
     /// The rotation (and nudge onto the rule) for one line, or nil to leave it as it is.

@@ -16,7 +16,7 @@ Native SwiftUI app (iOS 17+), built on PencilKit. A PossAbilities app, built for
 - **Add from photo:** scan a paper note (Apple's document scanner) or pick a photo. The writing is read on the device, you check and fix the text, then it's written onto the page as real PencilKit ink in a handwriting style (Casual, Joined-up or Neat print). It starts below anything already on the page and runs onto new pages if needed. Boxed lines can go straight to Today.
 - **Meetings:** record a meeting (keeps going with the iPad locked). It's transcribed on the device (iOS 26's SpeechAnalyzer, or on-device dictation on older versions), then Apple Intelligence's on-device model writes a title, summary and action points. Without Apple Intelligence a basic rule-based summary is used. *File in a book* makes a meeting minutes page with the summary handwritten at the top and the ticked actions in the carbon strip, and adds those actions to Today.
 
-Handwriting styles are single-line fonts from the EMS collection (SIL Open Font Licence); see `DocketPad/Resources/Handwriting/Handwriting-OFL.txt`. Not yet: writing in *your own* handwriting, and naming who spoke in a meeting.
+Handwriting styles are single-line fonts: EMS Tech and EMS Readability (SIL Open Font Licence) and Hershey Script (Hershey Fonts licence); see `DocketPad/Resources/Handwriting/Handwriting-OFL.txt`. Not yet: writing in *your own* handwriting, and naming who spoke in a meeting.
 
 Not yet: meeting recording and speakers, two-way sync with Flow, exports, search, and the Android version.
 

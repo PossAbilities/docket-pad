@@ -51,9 +51,10 @@ enum HandwritingWriter {
         var lastBaseline: CGFloat?
     }
 
-    /// Cap height on the page. Rules are 34pt apart, so this reads like neat writing on them.
-    static let capHeight: CGFloat = 19
-    static let penWidth: CGFloat = 2.4
+    /// Cap height on the page. Rules are 34pt apart, so this sits within them like neat
+    /// writing, with room for tails and capitals. (Font cap heights are measured from "H".)
+    static let capHeight: CGFloat = 15
+    static let penWidth: CGFloat = 2.2
 
     // MARK: Fonts
 
