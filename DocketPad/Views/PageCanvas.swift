@@ -85,6 +85,15 @@ struct BookCanvas: UIViewRepresentable {
         override init() {
             super.init()
             toolPicker.colorUserInterfaceStyle = .light
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(flushAll),
+                name: UIApplication.willResignActiveNotification, object: nil
+            )
+        }
+
+        /// Saves any page with unsaved ink (the app is going to the background).
+        @objc func flushAll() {
+            for ink in inks.values { ink.flush() }
         }
 
         func update(from canvas: BookCanvas) {
@@ -160,11 +169,8 @@ struct BookCanvas: UIViewRepresentable {
             canvas.overrideUserInterfaceStyle = .light
             canvas.drawingPolicy = policy
             canvas.tool = toolPicker.selectedTool
-            canvas.layer.shadowColor = UIColor(red: 0.12, green: 0.18, blue: 0.36, alpha: 1).cgColor
-            canvas.layer.shadowOpacity = 0.10
-            canvas.layer.shadowRadius = 4
-            canvas.layer.shadowOffset = CGSize(width: 0, height: 2)
-            canvas.clipsToBounds = false
+            // No layer shadow here: a shadow on a live canvas makes iPadOS redraw it off-screen
+            // every frame and the ink lags behind the Pencil. The gap between pages shows the desk.
 
             let ink = PageInk(pageID: page.id, layout: page.layout)
             ink.canvas = canvas
@@ -199,6 +205,7 @@ struct BookCanvas: UIViewRepresentable {
         func tearDown() {
             for ink in inks.values { removeInk(ink) }
             inks = [:]
+            NotificationCenter.default.removeObserver(self)
         }
 
         // MARK: Scrolling
@@ -352,6 +359,9 @@ final class PageInk: NSObject, PKCanvasViewDelegate {
     private var converting = false
     private var dirty = false
     private var work: DispatchWorkItem?
+    private var saveWork: DispatchWorkItem?
+    /// Saving waits this long after the last stroke, so writing isn't slowed by disk work.
+    static let saveDelay: TimeInterval = 0.8
     /// Pause after the last stroke before a line is neatened.
     static let delay: TimeInterval = 1.4
 
@@ -377,21 +387,40 @@ final class PageInk: NSObject, PKCanvasViewDelegate {
     /// Replaces the ink with what's saved (after a change made elsewhere).
     func reload(_ drawing: PKDrawing) {
         work?.cancel()
+        saveWork?.cancel()
+        dirty = false
         load(drawing)
     }
 
     /// Saves now if a change is waiting (before the canvas goes off screen).
     func flush() {
         work?.cancel()
+        saveWork?.cancel()
         if dirty, let canvas {
             dirty = false
             onChange(pageID, canvas.drawing)
         }
     }
 
+    private func scheduleSave() {
+        dirty = true
+        saveWork?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.flushSave() }
+        }
+        saveWork = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.saveDelay, execute: item)
+    }
+
+    private func flushSave() {
+        guard dirty, let canvas else { return }
+        dirty = false
+        onChange(pageID, canvas.drawing)
+    }
+
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
         guard !applying else { return }
-        onChange(pageID, canvasView.drawing)
+        scheduleSave()
         let count = canvasView.drawing.strokes.count
         if !neatening || count < settledCount {
             settledCount = neatening ? min(settledCount, count) : count
@@ -403,10 +432,12 @@ final class PageInk: NSObject, PKCanvasViewDelegate {
     func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
         usingTool = true
         work?.cancel()
+        saveWork?.cancel()
     }
 
     func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
         usingTool = false
+        if dirty { scheduleSave() }
         if neatening { schedule(canvasView) }
     }
 
@@ -467,6 +498,8 @@ final class PageInk: NSObject, PKCanvasViewDelegate {
         applying = true
         canvasView.drawing = drawing
         applying = false
+        saveWork?.cancel()
+        dirty = false
         onChange(pageID, drawing)
     }
 }
