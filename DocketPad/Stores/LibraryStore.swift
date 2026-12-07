@@ -118,6 +118,166 @@ final class LibraryStore: ObservableObject {
         return pages[min(p, pages.count - 1)].id
     }
 
+    // MARK: Managing books
+
+    func updateNotebook(_ id: UUID, title: String, shelf: String, cover: CoverColour) {
+        guard let b = notebooks.firstIndex(where: { $0.id == id }) else { return }
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanShelf = shelf.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanTitle.isEmpty { notebooks[b].title = cleanTitle }
+        if !cleanShelf.isEmpty { notebooks[b].shelf = cleanShelf }
+        notebooks[b].cover = cover
+        save()
+    }
+
+    /// Copies a book and all its writing. The copy sits straight after the original.
+    @discardableResult
+    func duplicateNotebook(_ id: UUID) -> Notebook? {
+        guard let b = notebooks.firstIndex(where: { $0.id == id }) else { return nil }
+        var copy = notebooks[b]
+        copy.id = UUID()
+        copy.title += " copy"
+        copy.created = Date()
+        copy.pages = notebooks[b].pages.map { copyPage($0) }
+        notebooks.insert(copy, at: b + 1)
+        save()
+        return copy
+    }
+
+    /// Deletes books and their writing. Tasks taken from them stay on Today.
+    func deleteNotebooks(_ ids: Set<UUID>) {
+        for book in notebooks where ids.contains(book.id) {
+            for page in book.pages { try? FileManager.default.removeItem(at: drawingURL(page.id)) }
+        }
+        notebooks.removeAll { ids.contains($0.id) }
+        for i in meetings.indices where meetings[i].notebookID.map({ ids.contains($0) }) == true {
+            meetings[i].notebookID = nil
+            meetings[i].pageID = nil
+        }
+        save()
+    }
+
+    /// Moves every page of the other books onto the end of `target`, in the order given,
+    /// then removes the emptied books. Tasks and meetings follow their pages.
+    func mergeNotebooks(_ ids: [UUID], into target: UUID) {
+        guard let t = notebooks.firstIndex(where: { $0.id == target }) else { return }
+        let others = ids.filter { $0 != target }
+        for id in others {
+            guard let book = notebook(id) else { continue }
+            notebooks[t].pages.append(contentsOf: book.pages)
+        }
+        let moved = Set(others)
+        for i in tasks.indices where moved.contains(tasks[i].notebookID) { tasks[i].notebookID = target }
+        for i in meetings.indices where meetings[i].notebookID.map({ moved.contains($0) }) == true { meetings[i].notebookID = target }
+        notebooks.removeAll { moved.contains($0.id) }
+        save()
+    }
+
+    // MARK: Managing pages
+
+    /// A copy of a page with its own id and sheet number, writing included.
+    private func copyPage(_ page: Page) -> Page {
+        let copy = Page(sheetNumber: takeSheetNumber(), layout: page.layout)
+        let source = drawingURL(page.id)
+        if FileManager.default.fileExists(atPath: source.path) {
+            try? FileManager.default.copyItem(at: source, to: drawingURL(copy.id))
+        }
+        return copy
+    }
+
+    /// Copies pages; the copies go straight after the last of them.
+    @discardableResult
+    func duplicatePages(_ ids: Set<UUID>, in notebookID: UUID) -> [Page] {
+        guard let b = notebooks.firstIndex(where: { $0.id == notebookID }) else { return [] }
+        let pages = notebooks[b].pages
+        let chosen = pages.filter { ids.contains($0.id) }
+        guard let last = pages.lastIndex(where: { ids.contains($0.id) }) else { return [] }
+        let copies = chosen.map { copyPage($0) }
+        notebooks[b].pages.insert(contentsOf: copies, at: last + 1)
+        save()
+        return copies
+    }
+
+    func deletePages(_ ids: Set<UUID>, in notebookID: UUID) {
+        for id in ids { deletePage(id, in: notebookID) }
+    }
+
+    /// Moves pages to the end of another book, keeping their order. Tasks and meetings follow.
+    func movePages(_ ids: Set<UUID>, from source: UUID, to target: UUID) {
+        guard source != target,
+              let s = notebooks.firstIndex(where: { $0.id == source }),
+              let t = notebooks.firstIndex(where: { $0.id == target }) else { return }
+        let moving = notebooks[s].pages.filter { ids.contains($0.id) }
+        guard !moving.isEmpty else { return }
+        notebooks[s].pages.removeAll { ids.contains($0.id) }
+        if notebooks[s].pages.isEmpty {
+            notebooks[s].pages.append(Page(sheetNumber: takeSheetNumber(), layout: moving[0].layout))
+        }
+        notebooks[t].pages.append(contentsOf: moving)
+        for i in tasks.indices where ids.contains(tasks[i].pageID) { tasks[i].notebookID = target }
+        for i in meetings.indices where meetings[i].pageID.map({ ids.contains($0) }) == true { meetings[i].notebookID = target }
+        save()
+    }
+
+    /// Puts the writing from several pages onto the first of them, one after another, each
+    /// moved down by whole rules so it still sits on the lines. What won't fit carries on to
+    /// a new page. The emptied pages are removed; their tasks point at the merged page.
+    /// Returns the page the writing starts on.
+    @discardableResult
+    func mergePages(_ ids: Set<UUID>, in notebookID: UUID, pageWidth: CGFloat) -> UUID? {
+        guard let book = notebook(notebookID) else { return nil }
+        let ordered = book.pages.filter { ids.contains($0.id) }
+        guard ordered.count >= 2 else { return ordered.first?.id }
+
+        let pageHeight = pageWidth * 1.414
+        let bottomLimit = pageHeight - 24
+        let spacing = PaperRenderer.ruleSpacing
+        let first = ordered[0]
+        var destination = first
+        var destinationDrawing = drawing(for: first.id)
+        var landedOn: [UUID: UUID] = [:]
+
+        for page in ordered.dropFirst() {
+            let source = drawing(for: page.id)
+            landedOn[page.id] = destination.id
+            guard !source.strokes.isEmpty else { continue }
+            let bounds = source.bounds
+            var shift: CGFloat = 0
+            if !destinationDrawing.strokes.isEmpty {
+                let needed = destinationDrawing.bounds.maxY + 14 - bounds.minY
+                shift = max(0, ceil(needed / spacing)) * spacing
+                if needed < 0 { shift = 0 }
+            }
+            if !destinationDrawing.strokes.isEmpty, bounds.maxY + shift > bottomLimit {
+                // No room: start a new page after this one, keeping the writing where it was.
+                saveDrawing(destinationDrawing, pageID: destination.id, notebookID: notebookID)
+                guard let next = insertPage(after: destination.id, in: notebookID, layout: page.layout) else { break }
+                destination = next
+                destinationDrawing = PKDrawing()
+                landedOn[page.id] = next.id
+                shift = 0
+            }
+            let move = CGAffineTransform(translationX: 0, y: shift)
+            destinationDrawing.strokes.append(contentsOf: source.strokes.map { stroke in
+                var moved = stroke
+                moved.transform = stroke.transform.concatenating(move)
+                return moved
+            })
+        }
+        saveDrawing(destinationDrawing, pageID: destination.id, notebookID: notebookID)
+
+        // Tasks follow their writing, then the emptied pages go.
+        for i in tasks.indices {
+            if let target = landedOn[tasks[i].pageID] { tasks[i].pageID = target }
+        }
+        for i in meetings.indices {
+            if let pageID = meetings[i].pageID, let target = landedOn[pageID] { meetings[i].pageID = target }
+        }
+        for page in ordered.dropFirst() { deletePage(page.id, in: notebookID) }
+        save()
+        return first.id
+    }
+
     func pageNumber(of pageID: UUID, in notebookID: UUID) -> Int? {
         notebook(notebookID)?.pages.firstIndex(where: { $0.id == pageID }).map { $0 + 1 }
     }

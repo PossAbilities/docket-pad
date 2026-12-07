@@ -221,6 +221,79 @@ final class MeetingStoreTests: XCTestCase {
         XCTAssertEqual(store.notebook(book.id)?.pages.count, 1)
     }
 
+    private func freshStore() throws -> LibraryStore {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return LibraryStore(directory: dir)
+    }
+
+    func testMergingPagesStacksTheWritingAndRemovesTheRest() throws {
+        let store = try freshStore()
+        let book = try XCTUnwrap(store.notebooks.first)
+        let first = try XCTUnwrap(book.pages.first)
+        let second = try XCTUnwrap(store.addPage(to: book.id, layout: .lined))
+        let third = try XCTUnwrap(store.addPage(to: book.id, layout: .lined))
+        store.writeHandwriting(["Page one note"], onto: first.id, in: book.id, pageWidth: 834, style: .neat)
+        store.writeHandwriting(["Page two note"], onto: second.id, in: book.id, pageWidth: 834, style: .neat)
+        store.addTasks(["Ring venue"], notebookID: book.id, page: second)
+        let firstInk = store.drawing(for: first.id).strokes.count
+        let secondInk = store.drawing(for: second.id).strokes.count
+
+        let result = store.mergePages([first.id, second.id], in: book.id, pageWidth: 834)
+        XCTAssertEqual(result, first.id)
+        let pages = try XCTUnwrap(store.notebook(book.id)?.pages)
+        XCTAssertEqual(pages.map(\.id), [first.id, third.id])
+        let merged = store.drawing(for: first.id)
+        XCTAssertEqual(merged.strokes.count, firstInk + secondInk)
+        XCTAssertEqual(store.tasks.first?.pageID, first.id, "The task follows its writing")
+        // The second page's writing sits below the first's, moved by whole rules.
+        let original = HandwritingWriter.write(["Page two note"], in: WritingRegion(x: 76, width: 600, firstBaseline: 104, lastBaseline: 104), style: .neat).strokes
+        let shift = PKDrawing(strokes: Array(merged.strokes.suffix(secondInk))).bounds.minY - PKDrawing(strokes: original).bounds.minY
+        XCTAssertGreaterThan(shift, 0)
+        XCTAssertEqual(shift.truncatingRemainder(dividingBy: PaperRenderer.ruleSpacing), 0, accuracy: 0.5)
+    }
+
+    func testMergingBooksMovesPagesAndTasks() throws {
+        let store = try freshStore()
+        let a = try XCTUnwrap(store.notebooks.first)
+        let b = store.createNotebook(title: "Second", shelf: "Work", cover: .navy, layout: .dots)
+        let bPage = try XCTUnwrap(b.pages.first)
+        store.addTasks(["Book task"], notebookID: b.id, page: bPage)
+        store.mergeNotebooks([a.id, b.id], into: a.id)
+        XCTAssertEqual(store.notebooks.map(\.id), [a.id])
+        XCTAssertEqual(store.notebook(a.id)?.pages.count, 2)
+        XCTAssertEqual(store.tasks.first?.notebookID, a.id)
+    }
+
+    func testMovingAndDuplicatingPages() throws {
+        let store = try freshStore()
+        let a = try XCTUnwrap(store.notebooks.first)
+        let page = try XCTUnwrap(a.pages.first)
+        store.writeHandwriting(["Copy me"], onto: page.id, in: a.id, pageWidth: 834, style: .neat)
+        let copies = store.duplicatePages([page.id], in: a.id)
+        XCTAssertEqual(copies.count, 1)
+        XCTAssertEqual(store.drawing(for: copies[0].id).strokes.count, store.drawing(for: page.id).strokes.count)
+        XCTAssertNotEqual(copies[0].sheetNumber, page.sheetNumber)
+
+        let b = store.createNotebook(title: "Other", shelf: "Work", cover: .navy, layout: .lined)
+        store.movePages([page.id, copies[0].id], from: a.id, to: b.id)
+        XCTAssertEqual(store.notebook(a.id)?.pages.count, 1, "A book always keeps a page")
+        XCTAssertEqual(store.notebook(b.id)?.pages.suffix(2).map(\.id), [page.id, copies[0].id])
+    }
+
+    func testDuplicatingAndDeletingBooks() throws {
+        let store = try freshStore()
+        let a = try XCTUnwrap(store.notebooks.first)
+        let copy = try XCTUnwrap(store.duplicateNotebook(a.id))
+        XCTAssertEqual(store.notebooks.map(\.id), [a.id, copy.id])
+        XCTAssertNotEqual(copy.pages.first?.id, a.pages.first?.id)
+        store.updateNotebook(copy.id, title: "Renamed", shelf: "Home", cover: .forest)
+        XCTAssertEqual(store.notebook(copy.id)?.title, "Renamed")
+        XCTAssertEqual(store.notebook(copy.id)?.shelf, "Home")
+        store.deleteNotebooks([copy.id])
+        XCTAssertEqual(store.notebooks.map(\.id), [a.id])
+    }
+
     func testWritingOverflowsOntoANewPageAfterTheCurrentOne() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -266,6 +339,14 @@ final class HandwritingTidierTests: XCTestCase {
         XCTAssertLessThan(abs(HandwritingTidier.slopeAngle(after)), 0.02, "Line should be level")
         let median = after.map(\.y).sorted()[after.count / 2]
         XCTAssertEqual(median, rule - 2, accuracy: 3, "Line should sit on the rule")
+    }
+
+    func testWritingDropsOntoTheLineBelow() {
+        let first = PaperRenderer.firstRule, s = PaperRenderer.ruleSpacing
+        let rule = first + s * 4
+        XCTAssertEqual(HandwritingTidier.ruleBelow(rule - s * 0.6), rule, "Floating above a line drops onto it")
+        XCTAssertEqual(HandwritingTidier.ruleBelow(rule + s * 0.2), rule, "Just over a line stays on it")
+        XCTAssertEqual(HandwritingTidier.ruleBelow(rule + s * 0.4), rule + s, "Well past a line goes to the next")
     }
 
     func testOlderStrokesAreNotMoved() {
