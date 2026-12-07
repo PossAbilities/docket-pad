@@ -359,6 +359,23 @@ final class HandwritingTidierTests: XCTestCase {
         XCTAssertNotEqual(tidied[old.count].transform, new[0].transform)
     }
 
+    func testDotsAndDashesJoinTheirLine() {
+        let line = slopedLine(baseline: 300, slope: 0)
+        func mark(_ x: CGFloat, _ y: CGFloat) -> PKStroke {
+            let points = [CGPoint(x: x, y: y), CGPoint(x: x + 4, y: y)].enumerated().map {
+                PKStrokePoint(location: $1, timeOffset: Double($0) * 0.01, size: CGSize(width: 2, height: 2), opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
+            }
+            return PKStroke(ink: PKInk(.pen, color: .black), path: PKStrokePath(controlPoints: points, creationDate: Date()))
+        }
+        // A dot above the line, a dash just before it, and a mark far away on the right.
+        let strokes = line + [mark(120, 270), mark(62, 292), mark(700, 290)]
+        let groups = HandwritingTidier.groupIntoLines(Array(strokes.indices), strokes: strokes)
+        let main = groups.first { $0.contains(0) } ?? []
+        XCTAssertTrue(main.contains(line.count), "The dot above joins the line")
+        XCTAssertTrue(main.contains(line.count + 1), "The dash before joins the line")
+        XCTAssertFalse(main.contains(line.count + 2), "A mark far away stays on its own")
+    }
+
     func testDrawingsAndHighlighterAreLeftAlone() {
         let highlighter = slopedLine(baseline: 200, slope: 0.15).map {
             PKStroke(ink: PKInk(.marker, color: .yellow), path: $0.path)

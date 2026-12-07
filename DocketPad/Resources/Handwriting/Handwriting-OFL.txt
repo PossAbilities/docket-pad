@@ -1,15 +1,15 @@
 Handwriting styles in HandwritingFonts.json
 
-These are single-line ("engraving") fonts from the EMS collection, converted from SVG font
-format to JSON by the Docket Pad build. They are used to write recognised text onto a page
-as real pen strokes.
+These are single-line ("engraving") fonts, converted from SVG font format to JSON by the
+Docket Pad build. They are used to write text onto a page as real pen strokes.
 
-  Script     - EMS Allure, by Sheldon B. Michaels; SVG font conversion by Windell H. Oskay.
-               A derivative of Allura by Rob Leuschke, TypeSETit.
-  Casual     - EMS Felix, by Sheldon B. Michaels; SVG font conversion by Windell H. Oskay.
-               A derivative of Felipa.
+  Casual     - EMS Tech, by Sheldon B. Michaels; SVG font conversion by Windell H. Oskay.
+               A derivative of Architects Daughter. SIL Open Font License (below).
   Neat print - EMS Readability, by Sheldon B. Michaels; SVG font conversion by Windell H. Oskay.
-               A derivative of Source Sans Pro Light.
+               A derivative of Source Sans Pro Light. SIL Open Font License (below).
+  Joined-up  - Hershey Script 1-stroke, prepared by Windell H. Oskay, www.evilmadscientist.com,
+               adapted from emergent.unpythonic.net/software/hershey by way of "Hershey Fonts
+               in SVG" by Marty McGuire. Hershey Fonts licence (at the end).
 
 Source: the hersheytext package (https://github.com/techninja/hersheytextjs, MIT), svg_fonts folder.
 
@@ -104,3 +104,22 @@ INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
 DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
+
+
+-----------------------------------------------------------------------------------------
+Hershey Fonts
+
+The Hershey Fonts are a set of vector fonts with a liberal license. This distribution of the
+Hershey Fonts may be used by anyone for any purpose, commercial or otherwise, providing that:
+  1. The following acknowledgements must be distributed with the font data:
+     - The Hershey Fonts were originally created by Dr. A. V. Hershey while working at the
+       U. S. National Bureau of Standards.
+     - The format of the Font data in this distribution was originally created by
+         James Hurt
+         Cognition, Inc.
+         900 Technology Park Drive
+         Billerica, MA 01821
+         (mit-eddie!ci-dandelion!hurt)
+  2. The font data in this distribution may be converted into any other format *EXCEPT* the
+     format distributed by the U.S. NTIS where each point is described in eight bytes as
+     "xxx yyy:", where xxx and yyy are the coordinate values as ASCII numbers.
