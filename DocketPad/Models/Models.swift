@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 enum PageLayout: String, Codable, CaseIterable, Identifiable {
     case blank, lined, dots, squared, cornell, minutes, todo
@@ -61,6 +62,8 @@ struct Notebook: Codable, Identifiable, Hashable {
     var cover: CoverColour
     var pages: [Page]
     var created: Date = Date()
+    /// The page you were last on, so the book opens where you left off.
+    var lastPageID: UUID? = nil
 }
 
 enum TaskStatus: String, Codable {
@@ -123,4 +126,17 @@ struct LibraryFile: Codable {
 struct PageRoute: Hashable {
     let notebookID: UUID
     let pageID: UUID
+}
+
+/// The Books tab's navigation, shared so any screen can open a page straight away.
+@MainActor
+final class BooksNavigator: ObservableObject {
+    @Published var path = NavigationPath()
+
+    /// Opens a page as the only screen above the bookshelf.
+    func open(_ route: PageRoute) {
+        var fresh = NavigationPath()
+        fresh.append(route)
+        path = fresh
+    }
 }

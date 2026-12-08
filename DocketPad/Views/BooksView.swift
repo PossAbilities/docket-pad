@@ -2,6 +2,7 @@ import SwiftUI
 
 struct BooksView: View {
     @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var navigator: BooksNavigator
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showingNewBook = false
     @State private var selecting = false
@@ -15,6 +16,9 @@ struct BooksView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 32) {
+                if !selecting {
+                    startWriting
+                }
                 ForEach(library.shelves, id: \.self) { shelf in
                     VStack(alignment: .leading, spacing: 14) {
                         Text(shelf)
@@ -38,11 +42,7 @@ struct BooksView: View {
                     Button("Done") { endSelecting() }
                 } else {
                     Button("Select") { withAnimation(motion) { selecting = true } }
-                    Button {
-                        showingNewBook = true
-                    } label: {
-                        Label("New book", systemImage: "plus")
-                    }
+                    NewMenu(showingNewBook: $showingNewBook)
                 }
             }
             if selecting {
@@ -117,13 +117,14 @@ struct BooksView: View {
                 }
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             } else {
-                NavigationLink(value: book.id) {
+                NavigationLink(value: PageRoute(notebookID: book.id, pageID: library.openingPage(of: book.id) ?? book.pages[0].id)) {
                     CoverView(book: book, openCount: openCount(book))
                 }
             }
         }
         .buttonStyle(.plain)
         .contextMenu {
+            Button { navigator.path.append(book.id) } label: { Label("See all pages", systemImage: "square.grid.2x2") }
             Button { editing = book } label: { Label("Rename, shelf and cover", systemImage: "pencil") }
             Button { library.duplicateNotebook(book.id) } label: { Label("Duplicate", systemImage: "plus.square.on.square") }
             let others = library.notebooks.filter { $0.id != book.id }
@@ -150,6 +151,33 @@ struct BooksView: View {
     }
 
     private var motion: Animation? { reduceMotion ? nil : .easeOut(duration: 0.2) }
+
+    /// One tap to a blank page, without choosing a book first.
+    private var startWriting: some View {
+        Button {
+            if let route = library.quickNote() { navigator.open(route) }
+        } label: {
+            HStack(spacing: 14) {
+                Image(systemName: "square.and.pencil")
+                    .font(.system(size: 24, weight: .semibold))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Start writing")
+                        .font(Brand.heading(22))
+                    Text("A blank page in Quick notes. Move it to a book later if you want.")
+                        .font(.subheadline)
+                        .opacity(0.85)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+            }
+            .foregroundStyle(.white)
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Brand.navy, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: 560, alignment: .leading)
+    }
 
     private var selectionTitle: String {
         selected.isEmpty ? "Select books" : (selected.count == 1 ? "1 book" : "\(selected.count) books")
@@ -518,6 +546,7 @@ struct BookView: View {
 
 struct NewBookSheet: View {
     @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var navigator: BooksNavigator
     @Environment(\.dismiss) private var dismiss
 
     @State private var title = ""
@@ -558,11 +587,56 @@ struct NewBookSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Create") {
-                        library.createNotebook(title: title, shelf: shelf, cover: cover, layout: layout)
+                        let book = library.createNotebook(title: title, shelf: shelf, cover: cover, layout: layout)
                         dismiss()
+                        // Straight onto the first page, ready to write.
+                        if let first = book.pages.first {
+                            navigator.open(PageRoute(notebookID: book.id, pageID: first.id))
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+/// The "+" menu: a quick blank page, or a new notebook.
+struct NewMenu: View {
+    @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var navigator: BooksNavigator
+    @Binding var showingNewBook: Bool
+    /// When shown on a page: adds a page to that book.
+    var addPageToBook: ((PageLayout?) -> Void)? = nil
+
+    var body: some View {
+        Menu {
+            if let addPageToBook {
+                Button {
+                    addPageToBook(nil)
+                } label: {
+                    Label("New page in this book", systemImage: "doc.badge.plus")
+                }
+                Menu {
+                    ForEach(PageLayout.allCases) { layout in
+                        Button { addPageToBook(layout) } label: { Label(layout.title, systemImage: layout.symbol) }
+                    }
+                } label: {
+                    Label("New page with layout", systemImage: "doc.richtext")
+                }
+                Divider()
+            }
+            Button {
+                if let route = library.quickNote() { navigator.open(route) }
+            } label: {
+                Label("Quick note", systemImage: "square.and.pencil")
+            }
+            Button {
+                showingNewBook = true
+            } label: {
+                Label("New notebook", systemImage: "book.closed")
+            }
+        } label: {
+            Label("New", systemImage: "plus")
         }
     }
 }

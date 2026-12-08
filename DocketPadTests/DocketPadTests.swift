@@ -227,6 +227,33 @@ final class MeetingStoreTests: XCTestCase {
         return LibraryStore(directory: dir)
     }
 
+    func testQuickNoteMakesOneBookAndReusesABlankPage() throws {
+        let store = try freshStore()
+        UserDefaults.standard.removeObject(forKey: LibraryStore.quickNotesKey)
+        let first = try XCTUnwrap(store.quickNote())
+        let again = try XCTUnwrap(store.quickNote())
+        XCTAssertEqual(first, again, "A blank quick note is reused, not stacked up")
+        XCTAssertEqual(store.notebook(first.notebookID)?.title, "Quick notes")
+
+        store.writeHandwriting(["Call Sam"], onto: first.pageID, in: first.notebookID, pageWidth: 834, style: .neat)
+        let next = try XCTUnwrap(store.quickNote())
+        XCTAssertEqual(next.notebookID, first.notebookID, "Same Quick notes book")
+        XCTAssertNotEqual(next.pageID, first.pageID, "A fresh page once the last one has writing")
+        UserDefaults.standard.removeObject(forKey: LibraryStore.quickNotesKey)
+    }
+
+    func testBooksReopenWhereYouLeftOff() throws {
+        let store = try freshStore()
+        let book = try XCTUnwrap(store.notebooks.first)
+        let second = try XCTUnwrap(store.addPage(to: book.id, layout: .lined))
+        XCTAssertEqual(store.openingPage(of: book.id), book.pages.first?.id)
+        store.setLastPage(second.id, in: book.id)
+        XCTAssertEqual(store.openingPage(of: book.id), second.id)
+        XCTAssertEqual(store.lastOpenedRoute(), PageRoute(notebookID: book.id, pageID: second.id))
+        store.deletePage(second.id, in: book.id)
+        XCTAssertEqual(store.openingPage(of: book.id), book.pages.first?.id, "Falls back if that page is gone")
+    }
+
     func testMergingPagesStacksTheWritingAndRemovesTheRest() throws {
         let store = try freshStore()
         let book = try XCTUnwrap(store.notebooks.first)

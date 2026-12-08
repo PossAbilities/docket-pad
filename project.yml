@@ -27,6 +27,10 @@ targets:
         ENABLE_PREVIEWS: YES
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: DocketPad/Info.plist
+        # Code that needs the iOS 27 SDK (PencilKit handwriting recognition) is behind IOS27_SDK,
+        # so the app still builds with an older Xcode.
+        "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphoneos27*]": "$(inherited) IOS27_SDK"
+        "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator27*]": "$(inherited) IOS27_SDK"
     info:
       path: DocketPad/Info.plist
       properties:

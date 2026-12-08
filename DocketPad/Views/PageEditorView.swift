@@ -3,6 +3,8 @@ import SwiftUI
 
 struct PageEditorView: View {
     @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var navigator: BooksNavigator
+    @State private var showingNewBook = false
     @AppStorage("pencilOnly") private var pencilOnly = true
     @AppStorage("lastCanvasWidth") private var canvasWidth: Double = 834
     @AppStorage("tidyWriting") private var tidyWriting = false
@@ -90,61 +92,46 @@ struct PageEditorView: View {
                     .disabled(neatening)
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button {
-                        scroll(to: book.pages[index - 1].id)
-                    } label: {
-                        Label("Previous page", systemImage: "chevron.up")
+                    NewMenu(showingNewBook: $showingNewBook) { layout in
+                        addPage(after: book, layout: layout ?? page.layout)
                     }
-                    .disabled(index == 0)
 
                     Button {
-                        scroll(to: book.pages[index + 1].id)
+                        navigator.path.append(book.id)
                     } label: {
-                        Label("Next page", systemImage: "chevron.down")
+                        Label("All pages", systemImage: "square.grid.2x2")
                     }
-                    .disabled(index == book.pages.count - 1)
 
                     Menu {
-                        Picker("Layout", selection: Binding(
+                        Button {
+                            showingPhoto = true
+                        } label: {
+                            Label("Add from photo", systemImage: "camera.viewfinder")
+                        }
+                        Button {
+                            showingReader = true
+                        } label: {
+                            Label("Find tasks", systemImage: "checklist")
+                        }
+                        Picker(selection: Binding(
                             get: { page.layout },
                             set: { library.setLayout($0, pageID: page.id, notebookID: notebookID) }
                         )) {
                             ForEach(PageLayout.allCases) { layout in
                                 Label(layout.title, systemImage: layout.symbol).tag(layout)
                             }
+                        } label: {
+                            Label("Page layout", systemImage: "doc.richtext")
+                        }
+                        .pickerStyle(.menu)
+                        Divider()
+                        Button(role: .destructive) {
+                            confirmDelete = true
+                        } label: {
+                            Label("Delete page", systemImage: "trash")
                         }
                     } label: {
-                        Label("Page layout", systemImage: "doc.richtext")
-                    }
-
-                    Menu {
-                        ForEach(PageLayout.allCases) { layout in
-                            Button {
-                                addPage(after: book, layout: layout)
-                            } label: {
-                                Label(layout.title, systemImage: layout.symbol)
-                            }
-                        }
-                    } label: {
-                        Label("New page", systemImage: "plus.rectangle.on.rectangle")
-                    }
-
-                    Button(role: .destructive) {
-                        confirmDelete = true
-                    } label: {
-                        Label("Delete page", systemImage: "trash")
-                    }
-
-                    Button {
-                        showingPhoto = true
-                    } label: {
-                        Label("Add from photo", systemImage: "camera.viewfinder")
-                    }
-
-                    Button {
-                        showingReader = true
-                    } label: {
-                        Label("Find tasks", systemImage: "text.viewfinder")
+                        Label("More", systemImage: "ellipsis.circle")
                     }
                 }
             }
@@ -164,6 +151,12 @@ struct PageEditorView: View {
             }
             .sheet(isPresented: $showingReader) {
                 ReadPageSheet(notebookID: notebookID, page: page)
+            }
+            .sheet(isPresented: $showingNewBook) {
+                NewBookSheet()
+            }
+            .onChange(of: pageID, initial: true) { _, id in
+                library.setLastPage(id, in: notebookID)
             }
             .sheet(isPresented: $showingPhoto) {
                 AddFromPhotoSheet { lines, tasks, style in
