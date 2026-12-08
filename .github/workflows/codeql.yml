@@ -24,7 +24,7 @@ jobs:
       matrix:
         language: [swift, actions]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Stays on Xcode 26: CodeQL's traced build can't yet expand Xcode 27's SwiftUI macros
       # (@State is a macro there), so it fails to compile. The iOS 27-only code behind
