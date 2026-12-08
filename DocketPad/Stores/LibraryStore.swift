@@ -9,6 +9,8 @@ final class LibraryStore: ObservableObject {
     @Published private(set) var notebooks: [Notebook] = []
     @Published private(set) var tasks: [NoteTask] = []
     @Published private(set) var meetings: [Meeting] = []
+    /// Folders made with nothing in them yet.
+    @Published private(set) var emptyFolders: [String] = []
     private var nextSheetNumber = 1
 
     private let fileURL: URL
@@ -24,7 +26,7 @@ final class LibraryStore: ObservableObject {
         try? FileManager.default.createDirectory(at: meetingsURL, withIntermediateDirectories: true)
         load()
         if notebooks.isEmpty {
-            createNotebook(title: "Notebook", shelf: "Work", cover: .navy, layout: .lined)
+            createNotebook(title: "Notebook", shelf: LibraryStore.topLevel, cover: .navy, layout: .lined)
         }
     }
 
@@ -57,7 +59,7 @@ final class LibraryStore: ObservableObject {
         let cleanShelf = shelf.trimmingCharacters(in: .whitespacesAndNewlines)
         let book = Notebook(
             title: cleanTitle.isEmpty ? "Notebook" : cleanTitle,
-            shelf: cleanShelf.isEmpty ? "Work" : cleanShelf,
+            shelf: cleanShelf,
             cover: cover,
             pages: [Page(sheetNumber: takeSheetNumber(), layout: layout)]
         )
@@ -118,10 +120,115 @@ final class LibraryStore: ObservableObject {
         return pages[min(p, pages.count - 1)].id
     }
 
+    // MARK: Home (Kindle-style): Quick notes, folders and notebooks
+
+    /// A notebook's folder is its `shelf`; "" means it sits on the home screen itself.
+    nonisolated static let topLevel = ""
+
+    var quickNotesID: UUID? {
+        UserDefaults.standard.string(forKey: Self.quickNotesKey).flatMap(UUID.init(uuidString:))
+    }
+
+    /// The Quick notes notebook, made the first time it's needed.
+    @discardableResult
+    func quickNotesBook() -> Notebook {
+        if let id = quickNotesID, let b = notebooks.firstIndex(where: { $0.id == id }) {
+            // Quick notes is pinned to Home, never inside a folder.
+            if notebooks[b].shelf != Self.topLevel {
+                notebooks[b].shelf = Self.topLevel
+                save()
+            }
+            return notebooks[b]
+        }
+        let book = createNotebook(title: "Quick notes", shelf: Self.topLevel, cover: .slate, layout: .lined)
+        UserDefaults.standard.set(book.id.uuidString, forKey: Self.quickNotesKey)
+        return book
+    }
+
+    /// Where the pinned Quick note opens: the last page used in Quick notes.
+    func quickNotesRoute() -> PageRoute? {
+        let book = quickNotesBook()
+        guard let page = openingPage(of: book.id) ?? book.pages.last?.id else { return nil }
+        return PageRoute(notebookID: book.id, pageID: page)
+    }
+
+    func lastModified(_ book: Notebook) -> Date {
+        book.pages.map(\.modified).max().map { max($0, book.created) } ?? book.created
+    }
+
+    /// Folder names, most recently used first.
+    func folders(in parent: String = LibraryStore.topLevel) -> [String] {
+        guard parent == Self.topLevel else { return [] }
+        var names = Set(notebooks.map(\.shelf)).union(emptyFolders)
+        names.remove(Self.topLevel)
+        return names.sorted { a, b in
+            let da = notebooks(inFolder: a).map(lastModified).max() ?? .distantPast
+            let db = notebooks(inFolder: b).map(lastModified).max() ?? .distantPast
+            return da == db ? a.localizedCaseInsensitiveCompare(b) == .orderedAscending : da > db
+        }
+    }
+
+    /// Notebooks in a folder (or on the home screen), most recently used first.
+    /// Quick notes is pinned separately, so it isn't listed.
+    func notebooks(inFolder folder: String) -> [Notebook] {
+        notebooks
+            .filter { $0.shelf == folder && $0.id != quickNotesID }
+            .sorted { lastModified($0) > lastModified($1) }
+    }
+
+    func createFolder(_ name: String) {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, !folders().contains(clean) else { return }
+        emptyFolders.append(clean)
+        save()
+    }
+
+    func renameFolder(_ old: String, to new: String) {
+        let clean = new.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, clean != old else { return }
+        for i in notebooks.indices where notebooks[i].shelf == old { notebooks[i].shelf = clean }
+        emptyFolders.removeAll { $0 == old }
+        if !notebooks.contains(where: { $0.shelf == clean }) && !emptyFolders.contains(clean) { emptyFolders.append(clean) }
+        save()
+    }
+
+    /// Removes a folder; its notebooks move back to the home screen (nothing is deleted).
+    func removeFolder(_ name: String) {
+        for i in notebooks.indices where notebooks[i].shelf == name { notebooks[i].shelf = Self.topLevel }
+        emptyFolders.removeAll { $0 == name }
+        save()
+    }
+
+    func moveNotebook(_ id: UUID, toFolder folder: String) {
+        guard let b = notebooks.firstIndex(where: { $0.id == id }) else { return }
+        notebooks[b].shelf = folder
+        emptyFolders.removeAll { $0 == folder }
+        save()
+    }
+
+    /// Makes a new notebook out of pages (for example, quick notes you want to keep together).
+    @discardableResult
+    func makeNotebook(from pageIDs: Set<UUID>, in source: UUID, title: String, folder: String = LibraryStore.topLevel) -> Notebook? {
+        guard let s = notebooks.firstIndex(where: { $0.id == source }) else { return nil }
+        let moving = notebooks[s].pages.filter { pageIDs.contains($0.id) }
+        guard !moving.isEmpty else { return nil }
+        let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let book = Notebook(title: clean.isEmpty ? "Notebook" : clean, shelf: folder, cover: .navy, pages: moving)
+        notebooks[s].pages.removeAll { pageIDs.contains($0.id) }
+        if notebooks[s].pages.isEmpty {
+            notebooks[s].pages.append(Page(sheetNumber: takeSheetNumber(), layout: moving[0].layout))
+        }
+        notebooks.append(book)
+        for i in tasks.indices where pageIDs.contains(tasks[i].pageID) { tasks[i].notebookID = book.id }
+        for i in meetings.indices where meetings[i].pageID.map({ pageIDs.contains($0) }) == true { meetings[i].notebookID = book.id }
+        save()
+        return book
+    }
+
     // MARK: Opening pages
 
-    static let quickNotesKey = "quickNotesBookID"
-    static let lastBookKey = "lastNotebookID"
+    nonisolated static let quickNotesKey = "quickNotesBookID"
+    nonisolated static let lastBookKey = "lastNotebookID"
 
     /// The page a book should open on: where you left off, or its first page.
     func openingPage(of notebookID: UUID) -> UUID? {
@@ -150,15 +257,7 @@ final class LibraryStore: ObservableObject {
     /// A blank page to write on straight away, in the Quick notes book (made if needed).
     /// Reuses the last Quick notes page if nothing has been written on it yet.
     func quickNote() -> PageRoute? {
-        let stored = UserDefaults.standard.string(forKey: Self.quickNotesKey).flatMap(UUID.init(uuidString:))
-        let book: Notebook
-        if let stored, let existing = notebook(stored) {
-            book = existing
-        } else {
-            book = createNotebook(title: "Quick notes", shelf: "Notes", cover: .slate, layout: .lined)
-            UserDefaults.standard.set(book.id.uuidString, forKey: Self.quickNotesKey)
-            if let first = book.pages.first { return PageRoute(notebookID: book.id, pageID: first.id) }
-        }
+        let book = quickNotesBook()
         if let last = book.pages.last, drawing(for: last.id).strokes.isEmpty {
             return PageRoute(notebookID: book.id, pageID: last.id)
         }
@@ -618,12 +717,13 @@ final class LibraryStore: ObservableObject {
         tasks = file.tasks
         nextSheetNumber = file.nextSheetNumber
         meetings = file.meetings ?? []
+        emptyFolders = file.folders ?? []
     }
 
     private func save() {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        let file = LibraryFile(notebooks: notebooks, tasks: tasks, nextSheetNumber: nextSheetNumber, meetings: meetings)
+        let file = LibraryFile(notebooks: notebooks, tasks: tasks, nextSheetNumber: nextSheetNumber, meetings: meetings, folders: emptyFolders)
         do {
             try encoder.encode(file).write(to: fileURL, options: [.atomic, .completeFileProtection])
         } catch {

@@ -36,5 +36,17 @@ jobs:
             -project DocketPad.xcodeproj \
             -scheme DocketPad \
             -destination "platform=iOS Simulator,name=$SIM" \
+            -resultBundlePath "$RUNNER_TEMP/Tests.xcresult" \
             CODE_SIGNING_ALLOWED=NO \
             -quiet
+
+      - name: Show why tests failed
+        if: failure()
+        run: |
+          xcrun xcresulttool get test-results tests --path "$RUNNER_TEMP/Tests.xcresult" --format json 2>/dev/null \
+            | python3 -c 'import json,sys
+          def walk(n, path=""):
+              name = n.get("name", "")
+              if n.get("nodeType") == "Failure Message": print(path, "->", name)
+              for c in n.get("children", []): walk(c, path + "/" + name if n.get("nodeType") in ("Test Case","Test Suite") else path)
+          for n in json.load(sys.stdin).get("testNodes", []): walk(n)' || true

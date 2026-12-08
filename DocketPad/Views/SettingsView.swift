@@ -24,7 +24,7 @@ struct SettingsView: View {
         Form {
             Section {
                 if claudeKeySaved {
-                    Label("Claude reads your photos", systemImage: "checkmark.circle")
+                    Label("Claude reads your handwriting", systemImage: "checkmark.circle")
                         .foregroundStyle(Brand.impression)
                     Button("Remove key", role: .destructive) {
                         Keychain.delete(ClaudePhotoReader.keychainKey)
@@ -44,9 +44,9 @@ struct SettingsView: View {
                     .disabled(claudeKey.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             } header: {
-                Text("Reading photos of notes")
+                Text("Reading handwriting")
             } footer: {
-                Text("With a key, photos of paper notes are read by Claude, which handles messy handwriting much better. Each photo is sent to Anthropic's API (about 1p a photo on your Claude Platform account). Without a key, photos are read on the iPad. The key is kept in the Keychain. Writing on the page is always read on the iPad.")
+                Text("With a key, Claude reads photos of paper notes and the writing on your pages (Find tasks and Smart writing), which copes with messy handwriting far better. The image is sent to Anthropic's API: about 1p a page or photo, less for a single line, on your Claude Platform account. Without a key, everything is read on the iPad. The key is kept in the Keychain.")
             }
 
             Section {

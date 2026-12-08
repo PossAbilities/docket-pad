@@ -1,10 +1,23 @@
 import SwiftUI
 
+/// Opening a folder from Home.
+struct FolderRoute: Hashable {
+    var name: String
+}
+
+/// Home, Kindle Scribe style: Quick notes pinned at the top (one tap and you're writing),
+/// then folders and notebooks, most recently used first. Also used for a folder's contents.
 struct BooksView: View {
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var navigator: BooksNavigator
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var folder: String = LibraryStore.topLevel
+
     @State private var showingNewBook = false
+    @State private var newFolderName = ""
+    @State private var showingNewFolder = false
+    @State private var renamingFolder: String?
+    @State private var folderName = ""
     @State private var selecting = false
     @State private var selected: [UUID] = []
     @State private var editing: Notebook?
@@ -12,22 +25,34 @@ struct BooksView: View {
     @State private var pendingMerge: (books: [UUID], into: UUID)?
 
     private let columns = [GridItem(.adaptive(minimum: 150, maximum: 190), spacing: 22, alignment: .top)]
+    private var isHome: Bool { folder == LibraryStore.topLevel }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 32) {
-                if !selecting {
-                    startWriting
+            VStack(alignment: .leading, spacing: 28) {
+                if isHome && !selecting {
+                    QuickNoteCard()
                 }
-                ForEach(library.shelves, id: \.self) { shelf in
-                    VStack(alignment: .leading, spacing: 14) {
-                        Text(shelf)
-                            .font(Brand.heading(24))
-                            .foregroundStyle(Brand.navy)
-                        LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
-                            ForEach(library.books(on: shelf)) { book in
-                                bookTile(book)
+                if isHome, !library.folders().isEmpty, !selecting {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Folders").font(Brand.heading(22)).foregroundStyle(Brand.navy)
+                        LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
+                            ForEach(library.folders(), id: \.self) { name in
+                                folderTile(name)
                             }
+                        }
+                    }
+                }
+                let books = library.notebooks(inFolder: folder)
+                VStack(alignment: .leading, spacing: 12) {
+                    if isHome { Text("Notebooks").font(Brand.heading(22)).foregroundStyle(Brand.navy) }
+                    if books.isEmpty {
+                        Text(isHome ? "Tap + to make a notebook. Quick notes are always at the top." : "Nothing in this folder yet. Tap + to make a notebook here, or press and hold a notebook on Home and choose Move to folder.")
+                            .foregroundStyle(Brand.secondary)
+                    }
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
+                        ForEach(books) { book in
+                            bookTile(book)
                         }
                     }
                 }
@@ -35,14 +60,35 @@ struct BooksView: View {
             .padding(24)
         }
         .background(Brand.desk)
-        .navigationTitle(selecting ? selectionTitle : "Books")
+        .navigationTitle(selecting ? selectionTitle : (isHome ? "Notes" : folder))
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if selecting {
                     Button("Done") { endSelecting() }
                 } else {
                     Button("Select") { withAnimation(motion) { selecting = true } }
-                    NewMenu(showingNewBook: $showingNewBook)
+                    Menu {
+                        Button {
+                            showingNewBook = true
+                        } label: {
+                            Label("New notebook", systemImage: "book.closed")
+                        }
+                        if isHome {
+                            Button {
+                                newFolderName = ""
+                                showingNewFolder = true
+                            } label: {
+                                Label("New folder", systemImage: "folder.badge.plus")
+                            }
+                        }
+                        Button {
+                            if let route = library.quickNote() { navigator.open(route) }
+                        } label: {
+                            Label("Quick note", systemImage: "square.and.pencil")
+                        }
+                    } label: {
+                        Label("New", systemImage: "plus")
+                    }
                 }
             }
             if selecting {
@@ -54,6 +100,16 @@ struct BooksView: View {
                     }
                     .disabled(selected.count < 2)
                     Spacer()
+                    Menu {
+                        moveTargets { target in
+                            for id in selected { library.moveNotebook(id, toFolder: target) }
+                            endSelecting()
+                        }
+                    } label: {
+                        Label("Move", systemImage: "folder")
+                    }
+                    .disabled(selected.isEmpty)
+                    Spacer()
                     Button(role: .destructive) {
                         pendingDelete = Set(selected)
                     } label: {
@@ -63,24 +119,31 @@ struct BooksView: View {
                 }
             }
         }
-        .navigationDestination(for: UUID.self) { id in
-            BookView(notebookID: id)
-        }
-        .navigationDestination(for: PageRoute.self) { route in
-            PageEditorView(notebookID: route.notebookID, pageID: route.pageID)
-        }
         .sheet(isPresented: $showingNewBook) {
-            NewBookSheet()
+            NewBookSheet(folder: folder)
         }
         .sheet(item: $editing) { book in
             EditBookSheet(book: book)
         }
+        .alert("New folder", isPresented: $showingNewFolder) {
+            TextField("Folder name", text: $newFolderName)
+            Button("Create") { library.createFolder(newFolderName) }
+            Button("Cancel", role: .cancel) {}
+        }
+        .alert("Rename folder", isPresented: Binding(get: { renamingFolder != nil }, set: { if !$0 { renamingFolder = nil } })) {
+            TextField("Folder name", text: $folderName)
+            Button("Rename") {
+                if let old = renamingFolder { library.renameFolder(old, to: folderName) }
+                renamingFolder = nil
+            }
+            Button("Cancel", role: .cancel) { renamingFolder = nil }
+        }
         .confirmationDialog(
-            pendingDelete.count == 1 ? "Delete this book?" : "Delete \(pendingDelete.count) books?",
+            pendingDelete.count == 1 ? "Delete this notebook?" : "Delete \(pendingDelete.count) notebooks?",
             isPresented: Binding(get: { !pendingDelete.isEmpty }, set: { if !$0 { pendingDelete = [] } }),
             titleVisibility: .visible
         ) {
-            Button(pendingDelete.count == 1 ? "Delete book" : "Delete books", role: .destructive) {
+            Button(pendingDelete.count == 1 ? "Delete notebook" : "Delete notebooks", role: .destructive) {
                 library.deleteNotebooks(pendingDelete)
                 pendingDelete = []
                 endSelecting()
@@ -99,7 +162,41 @@ struct BooksView: View {
                 endSelecting()
             }
         } message: {
-            Text("The other books' pages are added to the end of it, in order, and the empty books are removed. No writing is lost.")
+            Text("The other notebooks' pages are added to the end of it, in order, and the empty notebooks are removed. No writing is lost.")
+        }
+    }
+
+    // MARK: Tiles
+
+    private func folderTile(_ name: String) -> some View {
+        let count = library.notebooks(inFolder: name).count
+        return Button {
+            navigator.path.append(FolderRoute(name: name))
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "folder.fill")
+                    .font(.system(size: 26))
+                    .foregroundStyle(Brand.navy)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(name).font(.headline).foregroundStyle(Brand.ink).lineLimit(1)
+                    Text(count == 1 ? "1 notebook" : "\(count) notebooks").font(.footnote).foregroundStyle(Brand.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
+            .background(Color.white, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .shadow(color: Brand.navy.opacity(0.08), radius: 3, y: 1)
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button {
+                folderName = name
+                renamingFolder = name
+            } label: { Label("Rename", systemImage: "pencil") }
+            Button(role: .destructive) {
+                library.removeFolder(name)
+            } label: { Label("Remove folder (keeps notebooks)", systemImage: "folder.badge.minus") }
         }
     }
 
@@ -124,8 +221,13 @@ struct BooksView: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
-            Button { navigator.path.append(book.id) } label: { Label("See all pages", systemImage: "square.grid.2x2") }
-            Button { editing = book } label: { Label("Rename, shelf and cover", systemImage: "pencil") }
+            Button { navigator.path.append(book.id) } label: { Label("All pages", systemImage: "square.grid.2x2") }
+            Button { editing = book } label: { Label("Rename and cover", systemImage: "pencil") }
+            Menu {
+                moveTargets(excluding: book.shelf) { target in library.moveNotebook(book.id, toFolder: target) }
+            } label: {
+                Label("Move to folder", systemImage: "folder")
+            }
             Button { library.duplicateNotebook(book.id) } label: { Label("Duplicate", systemImage: "plus.square.on.square") }
             let others = library.notebooks.filter { $0.id != book.id }
             if !others.isEmpty {
@@ -150,43 +252,27 @@ struct BooksView: View {
         }
     }
 
-    private var motion: Animation? { reduceMotion ? nil : .easeOut(duration: 0.2) }
-
-    /// One tap to a blank page, without choosing a book first.
-    private var startWriting: some View {
-        Button {
-            if let route = library.quickNote() { navigator.open(route) }
-        } label: {
-            HStack(spacing: 14) {
-                Image(systemName: "square.and.pencil")
-                    .font(.system(size: 24, weight: .semibold))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Start writing")
-                        .font(Brand.heading(22))
-                    Text("A blank page in Quick notes. Move it to a book later if you want.")
-                        .font(.subheadline)
-                        .opacity(0.85)
-                }
-                Spacer()
-                Image(systemName: "chevron.right")
-            }
-            .foregroundStyle(.white)
-            .padding(20)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Brand.navy, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    /// Buttons for every place a notebook can go: Home, then each folder.
+    @ViewBuilder
+    private func moveTargets(excluding current: String? = nil, _ move: @escaping (String) -> Void) -> some View {
+        if current != LibraryStore.topLevel {
+            Button { move(LibraryStore.topLevel) } label: { Label("Home", systemImage: "house") }
         }
-        .buttonStyle(.plain)
-        .frame(maxWidth: 560, alignment: .leading)
+        ForEach(library.folders().filter { $0 != current }, id: \.self) { name in
+            Button { move(name) } label: { Label(name, systemImage: "folder") }
+        }
     }
 
+    private var motion: Animation? { reduceMotion ? nil : .easeOut(duration: 0.2) }
+
     private var selectionTitle: String {
-        selected.isEmpty ? "Select books" : (selected.count == 1 ? "1 book" : "\(selected.count) books")
+        selected.isEmpty ? "Select notebooks" : (selected.count == 1 ? "1 notebook" : "\(selected.count) notebooks")
     }
 
     private var mergeTitle: String {
-        guard let merge = pendingMerge, let target = library.notebook(merge.into) else { return "Merge books?" }
+        guard let merge = pendingMerge, let target = library.notebook(merge.into) else { return "Merge notebooks?" }
         let count = merge.books.filter { $0 != merge.into }.count
-        return count == 1 ? "Merge into \u{201C}\(target.title)\u{201D}?" : "Merge \(count) books into \u{201C}\(target.title)\u{201D}?"
+        return count == 1 ? "Merge into \u{201C}\(target.title)\u{201D}?" : "Merge \(count) notebooks into \u{201C}\(target.title)\u{201D}?"
     }
 
     private func toggle(_ id: UUID) {
@@ -203,6 +289,72 @@ struct BooksView: View {
     private func openCount(_ book: Notebook) -> Int {
         let now = Date()
         return library.tasks.filter { $0.notebookID == book.id && $0.needsDecision(at: now) }.count
+    }
+}
+
+/// The pinned Quick note: shows the last page you used and opens it in one tap.
+struct QuickNoteCard: View {
+    @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var navigator: BooksNavigator
+
+    var body: some View {
+        let book = library.quickNotesBook()
+        let route = library.quickNotesRoute()
+        let page = route.flatMap { r in book.pages.first { $0.id == r.pageID } }
+        HStack(alignment: .top, spacing: 18) {
+            Button {
+                if let route { navigator.open(route) }
+            } label: {
+                Group {
+                    if let page {
+                        Image(uiImage: library.thumbnail(for: page))
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                    } else {
+                        Color.white
+                    }
+                }
+                .frame(width: 120, height: 170)
+                .clipShape(RoundedRectangle(cornerRadius: 4))
+                .shadow(color: Brand.navy.opacity(0.18), radius: 5, y: 3)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Open Quick notes")
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Quick notes")
+                    .font(Brand.heading(26))
+                    .foregroundStyle(Brand.navy)
+                Text(book.pages.count == 1 ? "1 page · carry on where you left off" : "\(book.pages.count) pages · carry on where you left off")
+                    .foregroundStyle(Brand.secondary)
+                HStack(spacing: 10) {
+                    Button {
+                        if let route { navigator.open(route) }
+                    } label: {
+                        Label("Write", systemImage: "pencil.line")
+                            .frame(minHeight: 36)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Brand.navy)
+                    Button {
+                        if let fresh = library.quickNote() { navigator.open(fresh) }
+                    } label: {
+                        Label("Blank page", systemImage: "doc.badge.plus")
+                            .frame(minHeight: 36)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(Brand.navy)
+                }
+                Text("To keep some together, open All pages in Quick notes, select them and choose Make notebook.")
+                    .font(.footnote)
+                    .foregroundStyle(Brand.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(18)
+        .frame(maxWidth: 680, alignment: .leading)
+        .background(Color.white, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .shadow(color: Brand.navy.opacity(0.08), radius: 4, y: 2)
     }
 }
 
@@ -234,14 +386,8 @@ struct EditBookSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Name and shelf") {
+                Section("Name") {
                     TextField("Name", text: $title)
-                    TextField("Shelf", text: $shelf)
-                    if !library.shelves.isEmpty {
-                        Picker("Existing shelves", selection: $shelf) {
-                            ForEach(library.shelves, id: \.self) { Text($0).tag($0) }
-                        }
-                    }
                 }
                 Section("Cover") {
                     Picker("Cover", selection: $cover) {
@@ -252,7 +398,7 @@ struct EditBookSheet: View {
                     .pickerStyle(.segmented)
                 }
             }
-            .navigationTitle("Edit book")
+            .navigationTitle("Edit notebook")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -333,6 +479,9 @@ struct BookView: View {
     @State private var pendingDelete: Set<UUID> = []
     @State private var pendingMerge: Set<UUID> = []
     @State private var notice: String?
+    @State private var makingNotebook = false
+    @State private var newNotebookName = ""
+    @EnvironmentObject private var navigator: BooksNavigator
 
     private let columns = [GridItem(.adaptive(minimum: 140, maximum: 180), spacing: 20, alignment: .top)]
 
@@ -379,6 +528,14 @@ struct BookView: View {
                         }
                         .disabled(selected.count < 2)
                         Spacer()
+                        Button {
+                            newNotebookName = ""
+                            makingNotebook = true
+                        } label: {
+                            Label("Make notebook", systemImage: "book.closed")
+                        }
+                        .disabled(selected.isEmpty)
+                        Spacer()
                         moveMenu(pages: selected, from: book)
                             .disabled(selected.isEmpty)
                         Spacer()
@@ -411,6 +568,20 @@ struct BookView: View {
                 }
             } message: {
                 Text("The writing is deleted for good. Tasks you took from \(pendingDelete.count == 1 ? "it" : "them") stay on Today.")
+            }
+            .alert("Make a notebook", isPresented: $makingNotebook) {
+                TextField("Name", text: $newNotebookName)
+                Button("Make notebook") {
+                    let pages = selected
+                    if let made = library.makeNotebook(from: pages, in: book.id, title: newNotebookName),
+                       let first = made.pages.first {
+                        endSelecting()
+                        navigator.open(PageRoute(notebookID: made.id, pageID: first.id))
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(selected.count == 1 ? "The page moves into a new notebook on Home." : "The \(selected.count) pages move into a new notebook on Home, in order.")
             }
             .confirmationDialog(
                 "Merge \(pendingMerge.count) pages?",
@@ -548,9 +719,9 @@ struct NewBookSheet: View {
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var navigator: BooksNavigator
     @Environment(\.dismiss) private var dismiss
+    var folder: String = LibraryStore.topLevel
 
     @State private var title = ""
-    @State private var shelf = "Work"
     @State private var cover: CoverColour = .navy
     @State private var layout: PageLayout = .lined
 
@@ -558,10 +729,11 @@ struct NewBookSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("Website fixes", text: $title)
-                    TextField("Shelf", text: $shelf)
+                    TextField("Name (optional)", text: $title)
                 } header: {
-                    Text("Name and shelf")
+                    Text("Name")
+                } footer: {
+                    Text(folder.isEmpty ? "It goes on Home. You can move it into a folder later." : "It goes in \(folder).")
                 }
                 Section("Cover") {
                     Picker("Cover", selection: $cover) {
@@ -571,7 +743,7 @@ struct NewBookSheet: View {
                     }
                     .pickerStyle(.segmented)
                 }
-                Section("First page") {
+                Section("Paper") {
                     Picker("Layout", selection: $layout) {
                         ForEach(PageLayout.allCases) { layout in
                             Label(layout.title, systemImage: layout.symbol).tag(layout)
@@ -579,7 +751,7 @@ struct NewBookSheet: View {
                     }
                 }
             }
-            .navigationTitle("New book")
+            .navigationTitle("New notebook")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -587,7 +759,11 @@ struct NewBookSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Create") {
-                        let book = library.createNotebook(title: title, shelf: shelf, cover: cover, layout: layout)
+                        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let book = library.createNotebook(
+                            title: name.isEmpty ? "Notebook \(Date().formatted(.dateTime.day().month(.abbreviated)))" : name,
+                            shelf: folder, cover: cover, layout: layout
+                        )
                         dismiss()
                         // Straight onto the first page, ready to write.
                         if let first = book.pages.first {

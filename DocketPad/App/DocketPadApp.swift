@@ -19,8 +19,19 @@ struct DocketPadApp: App {
     var body: some Scene {
         WindowGroup {
             TabView(selection: $tab) {
-                NavigationStack(path: $navigator.path) { BooksView() }
-                    .tabItem { Label("Books", systemImage: "books.vertical") }
+                NavigationStack(path: $navigator.path) {
+                    BooksView()
+                        .navigationDestination(for: PageRoute.self) { route in
+                            PageEditorView(notebookID: route.notebookID, pageID: route.pageID)
+                        }
+                        .navigationDestination(for: UUID.self) { id in
+                            BookView(notebookID: id)
+                        }
+                        .navigationDestination(for: FolderRoute.self) { route in
+                            BooksView(folder: route.name)
+                        }
+                }
+                .tabItem { Label("Notes", systemImage: "note.text") }
                     .tag(AppTab.books)
                 NavigationStack { TodayView() }
                     .tabItem { Label("Today", systemImage: "doc.text") }

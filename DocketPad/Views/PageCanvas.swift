@@ -2,19 +2,18 @@ import PencilKit
 import SwiftUI
 import UIKit
 
-/// Where to scroll the book to. A new `id` asks again even for the same page.
+/// Which page to show. A new `id` asks again even for the same page.
 struct ScrollRequest: Equatable {
     var id = UUID()
     var pageID: UUID
     var animated: Bool
 }
 
-/// The whole book as one continuous vertical scroll: each page is its own PencilKit canvas
-/// with its paper underneath, stacked with a small gap, so you see the end of one page and
-/// the start of the next as you scroll. Fingers scroll; Apple Pencil writes.
-///
-/// Pulling up past the end of the last page and letting go adds a new page.
-struct BookCanvas: UIViewRepresentable {
+/// A notebook you turn like paper: one page at a time, curling over from the corner.
+/// Swipe or drag a corner with your finger to turn; Apple Pencil only ever writes.
+/// Turning past the last page adds a new one. A page taller than the screen scrolls up
+/// and down inside itself.
+struct BookCanvas: UIViewControllerRepresentable {
     let pages: [Page]
     let drawing: (UUID) -> PKDrawing
     let pencilOnly: Bool
@@ -30,57 +29,61 @@ struct BookCanvas: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeUIView(context: Context) -> BookScrollView {
-        let view = BookScrollView()
-        view.coordinator = context.coordinator
-        view.delegate = context.coordinator
-        context.coordinator.view = view
-        context.coordinator.update(from: self)
-        if let request = scrollRequest {
-            context.coordinator.lastRequest = request.id
-            view.pendingScroll = request.pageID
-        } else {
-            view.pendingScroll = currentPageID
-        }
-        return view
+    func makeUIViewController(context: Context) -> UIPageViewController {
+        let pager = UIPageViewController(
+            transitionStyle: .pageCurl,
+            navigationOrientation: .horizontal,
+            options: [.spineLocation: NSNumber(value: UIPageViewController.SpineLocation.min.rawValue)]
+        )
+        pager.isDoubleSided = false
+        pager.view.backgroundColor = .clear
+        let coordinator = context.coordinator
+        coordinator.pager = pager
+        coordinator.update(from: self)
+        pager.dataSource = coordinator
+        pager.delegate = coordinator
+        coordinator.restrictTurningToFingers()
+        if let request = scrollRequest { coordinator.lastRequest = request.id }
+        coordinator.show(currentPageID, animated: false)
+        return pager
     }
 
-    func updateUIView(_ view: BookScrollView, context: Context) {
+    func updateUIViewController(_ pager: UIPageViewController, context: Context) {
         let coordinator = context.coordinator
         coordinator.update(from: self)
         if let request = scrollRequest, request.id != coordinator.lastRequest {
             coordinator.lastRequest = request.id
-            view.scroll(to: request.pageID, animated: request.animated)
+            coordinator.show(request.pageID, animated: request.animated)
+        } else if coordinator.showingAddPage, coordinator.pages.last?.id == currentPageID {
+            // A page was just added by turning past the end: swap it in.
+            coordinator.show(currentPageID, animated: false)
         }
     }
 
-    static func dismantleUIView(_ view: BookScrollView, coordinator: Coordinator) {
+    static func dismantleUIViewController(_ pager: UIPageViewController, coordinator: Coordinator) {
         coordinator.tearDown()
     }
 
     @MainActor
-    final class Coordinator: NSObject, UIScrollViewDelegate {
-        weak var view: BookScrollView?
+    final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate {
+        weak var pager: UIPageViewController?
         var pages: [Page] = []
         var drawing: (UUID) -> PKDrawing = { _ in PKDrawing() }
         var onChange: (UUID, PKDrawing) -> Void = { _, _ in }
         var onAddPage: () -> Void = {}
         var setCurrent: (UUID) -> Void = { _ in }
-        var currentPageID: UUID?
         var pencilOnly = true
         var tidyWriting = false
         var smartWriting = false
         weak var smartUndo: SmartUndo?
         var drawingVersion = 0
         var lastRequest: UUID?
+        /// True while the "new page" sheet past the end is showing.
+        var showingAddPage = false
 
         let toolPicker = PKToolPicker()
-        /// Live canvases, only for pages on or near the screen.
-        var inks: [UUID: PageInk] = [:]
-
-        private var armed = false
-        private let haptic = UIImpactFeedbackGenerator(style: .light)
-        static let pullThreshold: CGFloat = 90
+        /// Page screens made so far, kept so turning back is instant.
+        private var controllers: [UUID: PageController] = [:]
 
         override init() {
             super.init()
@@ -91,249 +94,225 @@ struct BookCanvas: UIViewRepresentable {
             )
         }
 
-        /// Saves any page with unsaved ink (the app is going to the background).
-        @objc func flushAll() {
-            for ink in inks.values { ink.flush() }
+        var policy: PKCanvasViewDrawingPolicy {
+            (pencilOnly && UIDevice.current.userInterfaceIdiom == .pad) ? .pencilOnly : .anyInput
         }
 
         func update(from canvas: BookCanvas) {
-            let pagesChanged = pages.map(\.id) != canvas.pages.map(\.id)
-            let layoutsChanged = pages.map(\.layout) != canvas.pages.map(\.layout)
             pages = canvas.pages
             drawing = canvas.drawing
             onChange = canvas.onChange
             onAddPage = canvas.onAddPage
             let binding = canvas.$currentPageID
-            setCurrent = { id in
-                if binding.wrappedValue != id { binding.wrappedValue = id }
-            }
-            currentPageID = canvas.currentPageID
+            setCurrent = { id in if binding.wrappedValue != id { binding.wrappedValue = id } }
             smartUndo = canvas.smartUndo
-            let policyChanged = pencilOnly != canvas.pencilOnly
             pencilOnly = canvas.pencilOnly
             tidyWriting = canvas.tidyWriting
             smartWriting = canvas.smartWriting
-            for ink in inks.values {
-                ink.tidyWriting = tidyWriting
-                ink.smartWriting = smartWriting
-                ink.smartUndo = smartUndo
-                ink.onChange = onChange
-                if let page = pages.first(where: { $0.id == ink.pageID }) {
-                    ink.layout = page.layout
-                    ink.canvas?.layout = page.layout
-                    ink.canvas?.sheetNumber = page.sheetNumber
+            let reload = canvas.drawingVersion != drawingVersion
+            drawingVersion = canvas.drawingVersion
+            let live = Set(pages.map(\.id))
+            for (id, controller) in controllers {
+                guard live.contains(id), let page = pages.first(where: { $0.id == id }) else {
+                    controller.ink.flush()
+                    controllers[id] = nil
+                    continue
                 }
-                if policyChanged { ink.canvas?.drawingPolicy = policy }
-            }
-            if canvas.drawingVersion != drawingVersion {
-                drawingVersion = canvas.drawingVersion
-                for ink in inks.values { ink.reload(drawing(ink.pageID)) }
-            }
-            view?.panGestureRecognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
-            view?.panGestureRecognizer.minimumNumberOfTouches = policy == .anyInput ? 2 : 1
-            if pagesChanged || layoutsChanged {
-                view?.setNeedsLayout()
+                controller.configure(page: page, coordinator: self)
+                if reload { controller.ink.reload(drawing(id)) }
             }
         }
 
-        var policy: PKCanvasViewDrawingPolicy {
-            // An iPhone has no Pencil, so let fingers write there (two fingers scroll).
-            (pencilOnly && UIDevice.current.userInterfaceIdiom == .pad) ? .pencilOnly : .anyInput
+        /// Fingers turn pages; Pencil never does. Taps don't turn pages either, so a
+        /// Pencil tap near the edge can't flip the page by accident.
+        func restrictTurningToFingers() {
+            for recognizer in pager?.gestureRecognizers ?? [] {
+                if recognizer is UITapGestureRecognizer {
+                    recognizer.isEnabled = false
+                } else {
+                    recognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+                    // Where fingers write (iPhone), turning takes two fingers.
+                    if let pan = recognizer as? UIPanGestureRecognizer {
+                        pan.minimumNumberOfTouches = policy == .anyInput ? 2 : 1
+                    }
+                }
+            }
         }
 
-        // MARK: Live canvases
-
-        func ensureCanvases(near visible: CGRect, frames: [UUID: CGRect], in view: BookScrollView) {
-            let wanted = visible.insetBy(dx: 0, dy: -visible.height)
-            var keep = Set<UUID>()
-            for page in pages {
-                guard let frame = frames[page.id], frame.intersects(wanted) else { continue }
-                keep.insert(page.id)
-                let ink = inks[page.id] ?? makeInk(for: page, in: view)
-                ink.canvas?.frame = frame
-            }
-            for (id, ink) in inks where !keep.contains(id) {
-                removeInk(ink)
-                inks[id] = nil
-            }
-            focusCurrent()
+        func controller(for pageID: UUID) -> PageController? {
+            if let existing = controllers[pageID] { return existing }
+            guard let page = pages.first(where: { $0.id == pageID }) else { return nil }
+            let controller = PageController(page: page)
+            controller.canvas.tool = toolPicker.selectedTool
+            controller.configure(page: page, coordinator: self)
+            controller.ink.load(drawing(page.id))
+            controllers[pageID] = controller
+            return controller
         }
 
-        private func makeInk(for page: Page, in view: BookScrollView) -> PageInk {
-            let canvas = PaperCanvasView()
-            canvas.layout = page.layout
-            canvas.sheetNumber = page.sheetNumber
-            canvas.isScrollEnabled = false
-            canvas.backgroundColor = .clear
-            canvas.isOpaque = false
-            canvas.overrideUserInterfaceStyle = .light
-            canvas.drawingPolicy = policy
-            canvas.tool = toolPicker.selectedTool
-            // No layer shadow here: a shadow on a live canvas makes iPadOS redraw it off-screen
-            // every frame and the ink lags behind the Pencil. The gap between pages shows the desk.
+        func show(_ pageID: UUID, animated: Bool) {
+            guard let pager, let target = controller(for: pageID) else { return }
+            let currentIndex = (pager.viewControllers?.first as? PageController).flatMap { c in pages.firstIndex { $0.id == c.pageID } }
+            let targetIndex = pages.firstIndex { $0.id == pageID } ?? 0
+            let direction: UIPageViewController.NavigationDirection = (currentIndex ?? 0) <= targetIndex ? .forward : .reverse
+            showingAddPage = false
+            pager.setViewControllers([target], direction: direction, animated: animated && currentIndex != nil) { [weak self] _ in
+                MainActor.assumeIsolated { self?.focus(target) }
+            }
+            focus(target)
+            trimCache(around: targetIndex)
+        }
 
-            let ink = PageInk(pageID: page.id, layout: page.layout)
-            ink.canvas = canvas
-            ink.onChange = onChange
-            ink.tidyWriting = tidyWriting
-            ink.smartWriting = smartWriting
-            ink.smartUndo = smartUndo
-            ink.load(drawing(page.id))
-            canvas.delegate = ink
-
+        /// Keeps the tool picker on the page in front.
+        func focus(_ controller: PageController) {
+            let canvas = controller.canvas
             toolPicker.addObserver(canvas)
             toolPicker.setVisible(true, forFirstResponder: canvas)
-            view.addSubview(canvas)
-            inks[page.id] = ink
-            return ink
+            if canvas.window != nil, !canvas.isFirstResponder { canvas.becomeFirstResponder() }
         }
 
-        private func removeInk(_ ink: PageInk) {
-            guard let canvas = ink.canvas else { return }
-            ink.flush()
-            toolPicker.setVisible(false, forFirstResponder: canvas)
-            toolPicker.removeObserver(canvas)
-            canvas.removeFromSuperview()
+        /// Only keep page screens near the one showing.
+        private func trimCache(around index: Int) {
+            let keep = Set(pages.enumerated().filter { abs($0.offset - index) <= 2 }.map(\.element.id))
+            for (id, controller) in controllers where !keep.contains(id) {
+                controller.ink.flush()
+                toolPicker.setVisible(false, forFirstResponder: controller.canvas)
+                toolPicker.removeObserver(controller.canvas)
+                controllers[id] = nil
+            }
         }
 
-        /// Keeps the tool picker showing by making the current page's canvas first responder.
-        func focusCurrent() {
-            guard let id = currentPageID, let canvas = inks[id]?.canvas, canvas.window != nil else { return }
-            if !canvas.isFirstResponder { canvas.becomeFirstResponder() }
+        @objc func flushAll() {
+            for controller in controllers.values { controller.ink.flush() }
         }
 
         func tearDown() {
-            for ink in inks.values { removeInk(ink) }
-            inks = [:]
+            flushAll()
+            for controller in controllers.values {
+                toolPicker.setVisible(false, forFirstResponder: controller.canvas)
+                toolPicker.removeObserver(controller.canvas)
+            }
+            controllers = [:]
             NotificationCenter.default.removeObserver(self)
         }
 
-        // MARK: Scrolling
+        // MARK: Data source
 
-        func scrollViewDidScroll(_ scrollView: UIScrollView) {
-            guard let view = scrollView as? BookScrollView else { return }
-            view.setNeedsLayout()
-            if let id = view.pageAtCentre(), id != currentPageID {
-                currentPageID = id
-                let set = setCurrent
-                DispatchQueue.main.async { set(id) }
+        func pageViewController(_ pager: UIPageViewController, viewControllerBefore viewController: UIViewController) -> UIViewController? {
+            if viewController is AddPageController { return pages.last.flatMap { controller(for: $0.id) } }
+            guard let current = viewController as? PageController,
+                  let index = pages.firstIndex(where: { $0.id == current.pageID }), index > 0 else { return nil }
+            return controller(for: pages[index - 1].id)
+        }
+
+        func pageViewController(_ pager: UIPageViewController, viewControllerAfter viewController: UIViewController) -> UIViewController? {
+            guard let current = viewController as? PageController,
+                  let index = pages.firstIndex(where: { $0.id == current.pageID }) else { return nil }
+            if index + 1 < pages.count { return controller(for: pages[index + 1].id) }
+            return AddPageController(layout: pages[index].layout)
+        }
+
+        // MARK: Delegate
+
+        func pageViewController(_ pager: UIPageViewController, didFinishAnimating finished: Bool, previousViewControllers: [UIViewController], transitionCompleted completed: Bool) {
+            guard completed, let shown = pager.viewControllers?.first else { return }
+            if shown is AddPageController {
+                // Turned past the last page: make a new one, then swap it in.
+                showingAddPage = true
+                onAddPage()
+                return
             }
-            guard scrollView.isDragging else { return }
-            let past = view.distancePastEnd
-            view.showPull(progress: past / Self.pullThreshold, armed: past >= Self.pullThreshold)
-            let nowArmed = past >= Self.pullThreshold
-            if nowArmed != armed {
-                armed = nowArmed
-                if nowArmed { haptic.impactOccurred() }
+            if let page = shown as? PageController {
+                focus(page)
+                setCurrent(page.pageID)
+                if let index = pages.firstIndex(where: { $0.id == page.pageID }) { trimCache(around: index) }
             }
-        }
-
-        func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
-            haptic.prepare()
-        }
-
-        func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-            let add = armed
-            armed = false
-            (scrollView as? BookScrollView)?.showPull(progress: 0, armed: false)
-            if add { onAddPage() }
-            if !decelerate { focusCurrent() }
-        }
-
-        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
-            focusCurrent()
-        }
-
-        func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
-            focusCurrent()
         }
     }
 }
 
-/// The scroll view holding the stacked pages.
-final class BookScrollView: UIScrollView {
-    weak var coordinator: BookCanvas.Coordinator?
-    /// Page to show once the width is known.
-    var pendingScroll: UUID?
+/// One page on screen: its paper and ink, scrolling up and down if taller than the screen.
+final class PageController: UIViewController {
+    let pageID: UUID
+    let canvas = PaperCanvasView()
+    let ink: PageInk
 
-    static let gap: CGFloat = 18
-    private(set) var frames: [UUID: CGRect] = [:]
-    private var order: [UUID] = []
-    private let pullLabel = UILabel()
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        alwaysBounceVertical = true
-        showsVerticalScrollIndicator = true
-        backgroundColor = .clear
-        delaysContentTouches = false
-        pullLabel.font = UIFont.monospacedSystemFont(ofSize: 13, weight: .semibold)
-        pullLabel.textAlignment = .center
-        pullLabel.alpha = 0
-        pullLabel.isAccessibilityElement = false
-        addSubview(pullLabel)
+    init(page: Page) {
+        pageID = page.id
+        ink = PageInk(pageID: page.id, layout: page.layout)
+        super.init(nibName: nil, bundle: nil)
+        ink.canvas = canvas
+        canvas.layout = page.layout
+        canvas.sheetNumber = page.sheetNumber
+        canvas.delegate = ink
+        canvas.backgroundColor = .white
+        canvas.isOpaque = true
+        canvas.overrideUserInterfaceStyle = .light
+        canvas.alwaysBounceVertical = true
+        canvas.showsVerticalScrollIndicator = true
+        canvas.contentInsetAdjustmentBehavior = .never
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    var pageHeight: CGFloat { bounds.width * 1.414 }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        guard let coordinator, bounds.width > 0 else { return }
-        let width = bounds.width
-        let height = pageHeight
-        var y: CGFloat = 0
-        var newFrames: [UUID: CGRect] = [:]
-        for page in coordinator.pages {
-            newFrames[page.id] = CGRect(x: 0, y: y, width: width, height: height)
-            y += height + Self.gap
-        }
-        frames = newFrames
-        order = coordinator.pages.map(\.id)
-        let total = max(0, y - Self.gap)
-        let size = CGSize(width: width, height: total)
-        if contentSize != size { contentSize = size }
-        pullLabel.frame = CGRect(x: 0, y: total + 30, width: width, height: 20)
-
-        if let target = pendingScroll, frames[target] != nil {
-            pendingScroll = nil
-            scroll(to: target, animated: false)
-        }
-        coordinator.ensureCanvases(near: CGRect(origin: contentOffset, size: bounds.size), frames: frames, in: self)
+    override func loadView() {
+        view = canvas
     }
 
-    func scroll(to pageID: UUID, animated: Bool) {
-        guard let frame = frames[pageID] else {
-            pendingScroll = pageID
-            setNeedsLayout()
-            return
-        }
-        let maxY = max(-adjustedContentInset.top, contentSize.height - bounds.height + adjustedContentInset.bottom)
-        let y = min(max(frame.minY - adjustedContentInset.top, -adjustedContentInset.top), maxY)
-        setContentOffset(CGPoint(x: 0, y: y), animated: animated)
-        if !animated { setNeedsLayout() }
+    @MainActor
+    func configure(page: Page, coordinator: BookCanvas.Coordinator) {
+        canvas.layout = page.layout
+        canvas.sheetNumber = page.sheetNumber
+        canvas.drawingPolicy = coordinator.policy
+        ink.layout = page.layout
+        ink.onChange = coordinator.onChange
+        ink.tidyWriting = coordinator.tidyWriting
+        ink.smartWriting = coordinator.smartWriting
+        ink.smartUndo = coordinator.smartUndo
+    }
+}
+
+/// The blank sheet you see when you turn past the last page; turning onto it adds a page.
+final class AddPageController: UIViewController {
+    let layout: PageLayout
+
+    init(layout: PageLayout) {
+        self.layout = layout
+        super.init(nibName: nil, bundle: nil)
     }
 
-    /// The page under the middle of the screen.
-    func pageAtCentre() -> UUID? {
-        guard !order.isEmpty, pageHeight > 0 else { return nil }
-        let centre = contentOffset.y + bounds.height / 2
-        let index = Int(floor(centre / (pageHeight + Self.gap)))
-        return order[min(max(index, 0), order.count - 1)]
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .white
+        let paper = UIImageView()
+        paper.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(paper)
+        let label = UILabel()
+        label.text = "NEW PAGE"
+        label.font = UIFont.monospacedSystemFont(ofSize: 14, weight: .semibold)
+        label.textColor = UIColor(red: 0.42, green: 0.45, blue: 0.52, alpha: 1)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(label)
+        NSLayoutConstraint.activate([
+            paper.topAnchor.constraint(equalTo: view.topAnchor),
+            paper.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            paper.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            paper.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            label.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            label.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+        ])
+        paperView = paper
     }
 
-    /// How far you've dragged past the bottom of the last page.
-    var distancePastEnd: CGFloat {
-        contentOffset.y + bounds.height - adjustedContentInset.bottom - contentSize.height
-    }
+    private weak var paperView: UIImageView?
 
-    func showPull(progress: CGFloat, armed: Bool) {
-        pullLabel.alpha = min(1, max(0, progress))
-        pullLabel.text = armed ? "LET GO FOR A NEW PAGE" : "PULL FOR A NEW PAGE"
-        pullLabel.textColor = armed
-            ? UIColor(red: 0.12, green: 0.18, blue: 0.36, alpha: 1)
-            : UIColor(red: 0.42, green: 0.45, blue: 0.52, alpha: 1)
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let size = view.bounds.size
+        guard size.width > 0, paperView?.image?.size != size else { return }
+        paperView?.image = PaperRenderer.image(for: layout, size: size, sheetNumber: 0)
     }
 }
 
@@ -534,8 +513,9 @@ final class PaperCanvasView: PKCanvasView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let size = bounds.size
-        guard size.width > 0 else { return }
+        guard bounds.width > 0 else { return }
+        // A4-shaped page; if it's taller than the screen it scrolls inside itself.
+        let size = CGSize(width: bounds.width, height: max(bounds.width * 1.414, bounds.height))
         if contentSize != size { contentSize = size }
         if paperSize != size {
             paperSize = size
