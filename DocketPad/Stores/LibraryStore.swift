@@ -123,7 +123,7 @@ final class LibraryStore: ObservableObject {
     // MARK: Home (Kindle-style): Quick notes, folders and notebooks
 
     /// A notebook's folder is its `shelf`; "" means it sits on the home screen itself.
-    static let topLevel = ""
+    nonisolated static let topLevel = ""
 
     var quickNotesID: UUID? {
         UserDefaults.standard.string(forKey: Self.quickNotesKey).flatMap(UUID.init(uuidString:))
@@ -227,8 +227,8 @@ final class LibraryStore: ObservableObject {
 
     // MARK: Opening pages
 
-    static let quickNotesKey = "quickNotesBookID"
-    static let lastBookKey = "lastNotebookID"
+    nonisolated static let quickNotesKey = "quickNotesBookID"
+    nonisolated static let lastBookKey = "lastNotebookID"
 
     /// The page a book should open on: where you left off, or its first page.
     func openingPage(of notebookID: UUID) -> UUID? {
