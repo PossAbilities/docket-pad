@@ -38,7 +38,7 @@ struct AddFromPhotoSheet: View {
             Group {
                 switch phase {
                 case .choose: chooser
-                case .reading: ProgressView("Reading the note…")
+                case .reading: ProgressView(ClaudePhotoReader.isConfigured ? "Claude is reading the note…" : "Reading the note…")
                 case .review: review
                 case .failed(let message):
                     ContentUnavailableView {
@@ -107,7 +107,9 @@ struct AddFromPhotoSheet: View {
             }
             .buttonStyle(.bordered)
             .tint(Brand.navy)
-            Text("The scanner straightens the page and evens out the light, which reads better than a normal photo. Everything stays on this iPad.")
+            Text(ClaudePhotoReader.isConfigured
+                 ? "The scanner straightens the page and evens out the light. Claude reads the writing; the photo is sent to Anthropic to do that."
+                 : "The scanner straightens the page and evens out the light. For much better reading of handwriting, add your Claude API key in Settings.")
                 .font(.footnote)
                 .foregroundStyle(Brand.secondary)
             Spacer()

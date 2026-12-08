@@ -11,9 +11,6 @@ enum SmartWriting {
         var convertedLines: Int
     }
 
-    /// Below this, a reading is too unsure to replace your writing with.
-    static let minimumConfidence: Float = 0.4
-
     /// Converts the writing in `strokes[start...]`, one line at a time.
     @MainActor
     static func convert(
@@ -64,40 +61,12 @@ enum SmartWriting {
         return Result(strokes: kept + added, convertedLines: converted)
     }
 
-    /// Reads one line of ink. Returns nil when it isn't confident.
+    /// Reads one line of ink. Returns nil when it can't read it.
     @MainActor
     static func read(_ strokes: [PKStroke], bounds: CGRect) async -> String? {
-        let rect = bounds.insetBy(dx: -12, dy: -12)
-        let drawing = PKDrawing(strokes: strokes)
-        var ink = UIImage()
-        UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
-            ink = drawing.image(from: rect, scale: 2)
-        }
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 2
-        let image = UIGraphicsImageRenderer(size: rect.size, format: format).image { context in
-            UIColor.white.setFill()
-            context.fill(CGRect(origin: .zero, size: rect.size))
-            ink.draw(in: CGRect(origin: .zero, size: rect.size))
-        }
-        guard let cgImage = image.cgImage else { return nil }
-
-        return try? await Task.detached(priority: .userInitiated) { () -> String? in
-            let request = VNRecognizeTextRequest()
-            request.recognitionLevel = .accurate
-            request.usesLanguageCorrection = true
-            request.recognitionLanguages = ["en-GB", "en-US"]
-            try VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([request])
-            let candidates = (request.results ?? [])
-                .sorted { $0.boundingBox.minX < $1.boundingBox.minX }
-                .compactMap { $0.topCandidates(1).first }
-            guard !candidates.isEmpty else { return nil }
-            let confidence = candidates.map(\.confidence).min() ?? 0
-            let text = candidates.map(\.string).joined(separator: " ").trimmingCharacters(in: .whitespaces)
-            guard confidence >= SmartWriting.minimumConfidence,
-                  text.rangeOfCharacter(from: .letters) != nil else { return nil }
-            return text
-        }.value
+        guard let text = await HandwritingReader.read(strokes, bounds: bounds),
+              text.rangeOfCharacter(from: .letters) != nil else { return nil }
+        return text
     }
 }
 

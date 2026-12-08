@@ -140,6 +140,10 @@ final class HandwritingWriterTests: XCTestCase {
         XCTAssertEqual(result.lastBaseline, 138)
     }
 
+    func testBuildIncludesPencilKitHandwritingRecognizer() {
+        XCTAssertTrue(HandwritingReader.includesPencilKitRecognizer, "Build with the iOS 27 SDK so handwriting is read with PencilKit")
+    }
+
     func testUnusualCharactersAreSwapped() {
         XCTAssertEqual(HandwritingWriter.normalise("Sam’s list – “done” ☐"), "Sam's list - \"done\" [ ]")
     }
@@ -225,6 +229,33 @@ final class MeetingStoreTests: XCTestCase {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return LibraryStore(directory: dir)
+    }
+
+    func testQuickNoteMakesOneBookAndReusesABlankPage() throws {
+        let store = try freshStore()
+        UserDefaults.standard.removeObject(forKey: LibraryStore.quickNotesKey)
+        let first = try XCTUnwrap(store.quickNote())
+        let again = try XCTUnwrap(store.quickNote())
+        XCTAssertEqual(first, again, "A blank quick note is reused, not stacked up")
+        XCTAssertEqual(store.notebook(first.notebookID)?.title, "Quick notes")
+
+        store.writeHandwriting(["Call Sam"], onto: first.pageID, in: first.notebookID, pageWidth: 834, style: .neat)
+        let next = try XCTUnwrap(store.quickNote())
+        XCTAssertEqual(next.notebookID, first.notebookID, "Same Quick notes book")
+        XCTAssertNotEqual(next.pageID, first.pageID, "A fresh page once the last one has writing")
+        UserDefaults.standard.removeObject(forKey: LibraryStore.quickNotesKey)
+    }
+
+    func testBooksReopenWhereYouLeftOff() throws {
+        let store = try freshStore()
+        let book = try XCTUnwrap(store.notebooks.first)
+        let second = try XCTUnwrap(store.addPage(to: book.id, layout: .lined))
+        XCTAssertEqual(store.openingPage(of: book.id), book.pages.first?.id)
+        store.setLastPage(second.id, in: book.id)
+        XCTAssertEqual(store.openingPage(of: book.id), second.id)
+        XCTAssertEqual(store.lastOpenedRoute(), PageRoute(notebookID: book.id, pageID: second.id))
+        store.deletePage(second.id, in: book.id)
+        XCTAssertEqual(store.openingPage(of: book.id), book.pages.first?.id, "Falls back if that page is gone")
     }
 
     func testMergingPagesStacksTheWritingAndRemovesTheRest() throws {

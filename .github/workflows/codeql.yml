@@ -26,6 +26,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Stays on Xcode 26: CodeQL's traced build can't yet expand Xcode 27's SwiftUI macros
+      # (@State is a macro there), so it fails to compile. The iOS 27-only code behind
+      # IOS27_SDK (the PencilKit recogniser call) is therefore not part of this scan.
       - name: Use Xcode 26
         if: matrix.language == 'swift'
         run: |

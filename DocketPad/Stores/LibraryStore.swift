@@ -118,6 +118,54 @@ final class LibraryStore: ObservableObject {
         return pages[min(p, pages.count - 1)].id
     }
 
+    // MARK: Opening pages
+
+    static let quickNotesKey = "quickNotesBookID"
+    static let lastBookKey = "lastNotebookID"
+
+    /// The page a book should open on: where you left off, or its first page.
+    func openingPage(of notebookID: UUID) -> UUID? {
+        guard let book = notebook(notebookID) else { return nil }
+        if let last = book.lastPageID, book.pages.contains(where: { $0.id == last }) { return last }
+        return book.pages.first?.id
+    }
+
+    /// Remembers where you are, so the app and the book reopen there.
+    func setLastPage(_ pageID: UUID, in notebookID: UUID) {
+        UserDefaults.standard.set(notebookID.uuidString, forKey: Self.lastBookKey)
+        guard let b = notebooks.firstIndex(where: { $0.id == notebookID }),
+              notebooks[b].lastPageID != pageID else { return }
+        notebooks[b].lastPageID = pageID
+        save()
+    }
+
+    /// The page the app was last on, if it still exists.
+    func lastOpenedRoute() -> PageRoute? {
+        guard let raw = UserDefaults.standard.string(forKey: Self.lastBookKey),
+              let id = UUID(uuidString: raw),
+              let page = openingPage(of: id) else { return nil }
+        return PageRoute(notebookID: id, pageID: page)
+    }
+
+    /// A blank page to write on straight away, in the Quick notes book (made if needed).
+    /// Reuses the last Quick notes page if nothing has been written on it yet.
+    func quickNote() -> PageRoute? {
+        let stored = UserDefaults.standard.string(forKey: Self.quickNotesKey).flatMap(UUID.init(uuidString:))
+        let book: Notebook
+        if let stored, let existing = notebook(stored) {
+            book = existing
+        } else {
+            book = createNotebook(title: "Quick notes", shelf: "Notes", cover: .slate, layout: .lined)
+            UserDefaults.standard.set(book.id.uuidString, forKey: Self.quickNotesKey)
+            if let first = book.pages.first { return PageRoute(notebookID: book.id, pageID: first.id) }
+        }
+        if let last = book.pages.last, drawing(for: last.id).strokes.isEmpty {
+            return PageRoute(notebookID: book.id, pageID: last.id)
+        }
+        guard let page = addPage(to: book.id, layout: .lined) else { return nil }
+        return PageRoute(notebookID: book.id, pageID: page.id)
+    }
+
     // MARK: Managing books
 
     func updateNotebook(_ id: UUID, title: String, shelf: String, cover: CoverColour) {

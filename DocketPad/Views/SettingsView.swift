@@ -12,6 +12,8 @@ struct SettingsView: View {
 
     @State private var token = ""
     @State private var testState: TestState = .idle
+    @State private var claudeKey = ""
+    @State private var claudeKeySaved = ClaudePhotoReader.isConfigured
 
     private enum TestState: Equatable {
         case idle, sending, worked
@@ -20,6 +22,33 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            Section {
+                if claudeKeySaved {
+                    Label("Claude reads your photos", systemImage: "checkmark.circle")
+                        .foregroundStyle(Brand.impression)
+                    Button("Remove key", role: .destructive) {
+                        Keychain.delete(ClaudePhotoReader.keychainKey)
+                        claudeKeySaved = false
+                    }
+                } else {
+                    SecureField("Claude API key (sk-ant-…)", text: $claudeKey)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Button("Save key") {
+                        let clean = claudeKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !clean.isEmpty else { return }
+                        Keychain.set(clean, for: ClaudePhotoReader.keychainKey)
+                        claudeKey = ""
+                        claudeKeySaved = true
+                    }
+                    .disabled(claudeKey.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            } header: {
+                Text("Reading photos of notes")
+            } footer: {
+                Text("With a key, photos of paper notes are read by Claude, which handles messy handwriting much better. Each photo is sent to Anthropic's API (about 1p a photo on your Claude Platform account). Without a key, photos are read on the iPad. The key is kept in the Keychain. Writing on the page is always read on the iPad.")
+            }
+
             Section {
                 TextField("https://", text: $flowURL)
                     .keyboardType(.URL)

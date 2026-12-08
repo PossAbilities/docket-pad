@@ -2,9 +2,17 @@ import ImageIO
 import UIKit
 import Vision
 
-/// Reads the writing in photos or scans of paper notes, on the device.
+/// Reads the writing in photos or scans of paper notes: with Claude when an API key is set
+/// in Settings, otherwise on the device with Vision.
 enum PhotoTextReader {
     static func readLines(from images: [UIImage]) async throws -> [String] {
+        if ClaudePhotoReader.isConfigured {
+            return try await ClaudePhotoReader.readLines(from: images)
+        }
+        return try await readOnDevice(images)
+    }
+
+    static func readOnDevice(_ images: [UIImage]) async throws -> [String] {
         var all: [String] = []
         for (index, image) in images.enumerated() {
             let lines = try await readLines(from: image)
