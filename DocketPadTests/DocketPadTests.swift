@@ -140,6 +140,10 @@ final class HandwritingWriterTests: XCTestCase {
         XCTAssertEqual(result.lastBaseline, 138)
     }
 
+    func testBuildIncludesPencilKitHandwritingRecognizer() {
+        XCTAssertTrue(HandwritingReader.includesPencilKitRecognizer, "Build with the iOS 27 SDK so handwriting is read with PencilKit")
+    }
+
     func testUnusualCharactersAreSwapped() {
         XCTAssertEqual(HandwritingWriter.normalise("Sam’s list – “done” ☐"), "Sam's list - \"done\" [ ]")
     }

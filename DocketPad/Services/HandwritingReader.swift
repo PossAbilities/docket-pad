@@ -15,6 +15,15 @@ enum HandwritingReader {
         var bounds: CGRect
     }
 
+    /// True when the app was built with the iOS 27 SDK, so PencilKit's recogniser is included.
+    static var includesPencilKitRecognizer: Bool {
+        #if IOS27_SDK
+        return true
+        #else
+        return false
+        #endif
+    }
+
     /// Reads every line of writing on the page, top to bottom.
     @MainActor
     static func readLines(from drawing: PKDrawing) async throws -> [String] {
