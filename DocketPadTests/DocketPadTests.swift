@@ -246,6 +246,43 @@ final class MeetingStoreTests: XCTestCase {
         UserDefaults.standard.removeObject(forKey: LibraryStore.quickNotesKey)
     }
 
+    func testFoldersHoldNotebooksAndQuickNotesStaysPinned() throws {
+        let store = try freshStore()
+        UserDefaults.standard.removeObject(forKey: LibraryStore.quickNotesKey)
+        let quick = store.quickNotesBook()
+        let book = try XCTUnwrap(store.notebooks.first { $0.id != quick.id })
+        XCTAssertFalse(store.notebooks(inFolder: LibraryStore.topLevel).contains { $0.id == quick.id }, "Quick notes is pinned, not in the grid")
+
+        store.createFolder("Meetings")
+        XCTAssertEqual(store.folders(), ["Meetings"], "An empty folder still shows")
+        store.moveNotebook(book.id, toFolder: "Meetings")
+        XCTAssertEqual(store.notebooks(inFolder: "Meetings").map(\.id), [book.id])
+        XCTAssertFalse(store.notebooks(inFolder: LibraryStore.topLevel).contains { $0.id == book.id })
+
+        store.renameFolder("Meetings", to: "Work meetings")
+        XCTAssertEqual(store.folders(), ["Work meetings"])
+        store.removeFolder("Work meetings")
+        XCTAssertTrue(store.folders().isEmpty)
+        XCTAssertTrue(store.notebooks(inFolder: LibraryStore.topLevel).contains { $0.id == book.id }, "Removing a folder keeps its notebooks")
+        UserDefaults.standard.removeObject(forKey: LibraryStore.quickNotesKey)
+    }
+
+    func testQuickNotesCanBeBundledIntoANotebook() throws {
+        let store = try freshStore()
+        UserDefaults.standard.removeObject(forKey: LibraryStore.quickNotesKey)
+        let quick = store.quickNotesBook()
+        let first = try XCTUnwrap(quick.pages.first)
+        let second = try XCTUnwrap(store.addPage(to: quick.id, layout: .lined))
+        store.addTasks(["Ring venue"], notebookID: quick.id, page: second)
+
+        let made = try XCTUnwrap(store.makeNotebook(from: [first.id, second.id], in: quick.id, title: "Venue"))
+        XCTAssertEqual(made.pages.map(\.id), [first.id, second.id])
+        XCTAssertEqual(store.notebook(quick.id)?.pages.count, 1, "Quick notes keeps a blank page")
+        XCTAssertEqual(store.tasks.first?.notebookID, made.id, "Tasks follow their pages")
+        XCTAssertEqual(store.quickNotesRoute()?.notebookID, quick.id)
+        UserDefaults.standard.removeObject(forKey: LibraryStore.quickNotesKey)
+    }
+
     func testBooksReopenWhereYouLeftOff() throws {
         let store = try freshStore()
         let book = try XCTUnwrap(store.notebooks.first)

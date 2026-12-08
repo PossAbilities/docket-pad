@@ -24,10 +24,20 @@ enum HandwritingReader {
         #endif
     }
 
-    /// Reads every line of writing on the page, top to bottom.
+    /// Reads every line of writing on the page, top to bottom. With a Claude key set, the
+    /// whole page goes to Claude in one go (much better with messy writing); otherwise, or if
+    /// that fails, it's read on the iPad.
     @MainActor
     static func readLines(from drawing: PKDrawing) async throws -> [String] {
-        await lines(in: drawing).map(\.text)
+        if ClaudePhotoReader.isConfigured, !drawing.strokes.isEmpty {
+            let rect = drawing.bounds.insetBy(dx: -16, dy: -16)
+            let image = render(drawing, in: rect)
+            if let lines = try? await ClaudePhotoReader.transcribe(image, instructions: ClaudePhotoReader.instructions),
+               lines.contains(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) {
+                return lines
+            }
+        }
+        return await lines(in: drawing).map(\.text)
     }
 
     @MainActor
@@ -49,8 +59,17 @@ enum HandwritingReader {
     }
 
     /// Reads one line of ink. Returns nil when nothing readable is there.
+    /// Claude first when a key is set, then PencilKit (iOS 27), then Vision.
     @MainActor
     static func read(_ strokes: [PKStroke], bounds: CGRect) async -> String? {
+        if ClaudePhotoReader.isConfigured {
+            let rect = bounds.insetBy(dx: -12, dy: -12)
+            if rect.width > 1, rect.height > 1,
+               let lines = try? await ClaudePhotoReader.transcribe(render(PKDrawing(strokes: strokes), in: rect), instructions: ClaudePhotoReader.lineInstructions) {
+                let text = lines.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty { return text }
+            }
+        }
         #if IOS27_SDK
         if #available(iOS 27.0, *) {
             if let text = await readWithPencilKit(strokes, bounds: bounds) { return text }

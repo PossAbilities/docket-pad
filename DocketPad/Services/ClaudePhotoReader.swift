@@ -52,8 +52,21 @@ enum ClaudePhotoReader {
         return all
     }
 
-    private static func read(_ image: UIImage, key: String) async throws -> [String] {
-        guard let jpeg = prepared(image).jpegData(compressionQuality: 0.8) else { return [] }
+    /// Instructions for one line of writing from the page (Smart writing).
+    static let lineInstructions = """
+    This image is one line of handwriting. Write out exactly what it says. Correct obvious \
+    misreadings only where the intended word is clear. Reply with only the text, on one line, \
+    with no quotes or notes. If it isn't readable writing (a doodle or a mark), reply with nothing.
+    """
+
+    /// Reads any image of handwriting with the given instructions. Nil if no key is set.
+    static func transcribe(_ image: UIImage, instructions: String) async throws -> [String]? {
+        guard let key = Keychain.get(keychainKey), !key.isEmpty else { return nil }
+        return try await read(image, key: key, instructions: instructions)
+    }
+
+    private static func read(_ image: UIImage, key: String, instructions: String = ClaudePhotoReader.instructions) async throws -> [String] {
+        guard let jpeg = prepared(image).jpegData(compressionQuality: 0.85) else { return [] }
         let body: [String: Any] = [
             "model": model,
             "max_tokens": 2_000,

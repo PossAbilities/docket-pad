@@ -120,6 +120,8 @@ struct LibraryFile: Codable {
     var nextSheetNumber: Int
     /// Optional so libraries saved before meetings existed still open.
     var meetings: [Meeting]?
+    /// Folders with nothing in them yet (others come from the notebooks' `shelf`).
+    var folders: [String]?
 }
 
 /// Navigation value for opening a page.
