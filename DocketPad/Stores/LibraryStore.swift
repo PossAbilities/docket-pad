@@ -59,7 +59,7 @@ final class LibraryStore: ObservableObject {
         let cleanShelf = shelf.trimmingCharacters(in: .whitespacesAndNewlines)
         let book = Notebook(
             title: cleanTitle.isEmpty ? "Notebook" : cleanTitle,
-            shelf: cleanShelf.isEmpty ? "Work" : cleanShelf,
+            shelf: cleanShelf,
             cover: cover,
             pages: [Page(sheetNumber: takeSheetNumber(), layout: layout)]
         )
